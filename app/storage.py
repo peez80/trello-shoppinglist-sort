@@ -1,0 +1,197 @@
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from app.models import (
+    ChecklistSnapshot,
+    DEFAULT_DEPARTMENTS,
+    ItemCache,
+    Market,
+    MarketExistsError,
+    MarketNotFoundError,
+)
+
+_UMLAUT_MAP = str.maketrans(
+    {
+        "ä": "ae",
+        "ö": "oe",
+        "ü": "ue",
+        "ß": "ss",
+    }
+)
+
+
+def slugify_market_id(name: str) -> str:
+    """Convert a human-readable market name into a URL/YAML-safe slug."""
+    normalized = name.lower().translate(_UMLAUT_MAP)
+    slug = re.sub(r"[^a-z0-9]+", "-", normalized).strip("-")
+    return slug
+
+
+def _read_yaml(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    content = path.read_text(encoding="utf-8")
+    loaded = yaml.safe_load(content)
+    if loaded is None:
+        return {}
+    if not isinstance(loaded, dict):
+        raise ValueError(f"Expected YAML mapping in {path}")
+    return loaded
+
+
+def _write_yaml_atomic(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f"{path.name}.tmp")
+    serialized = yaml.safe_dump(
+        data,
+        allow_unicode=True,
+        sort_keys=False,
+        default_flow_style=False,
+    )
+    tmp_path.write_text(serialized, encoding="utf-8")
+    os.replace(tmp_path, path)
+
+
+class YamlStore:
+    """Human-editable UTF-8 YAML persistence for markets, item cache, and snapshots."""
+
+    def __init__(self, data_dir: Path) -> None:
+        self.data_dir = Path(data_dir)
+        self.markets_path = self.data_dir / "markets.yaml"
+        self.items_path = self.data_dir / "items.yaml"
+        self.snapshots_path = self.data_dir / "snapshots.yaml"
+
+    def _save_markets(self, markets: list[Market]) -> None:
+        _write_yaml_atomic(
+            self.markets_path,
+            {"markets": [market.model_dump() for market in markets]},
+        )
+
+    def list_markets(self) -> list[Market]:
+        data = _read_yaml(self.markets_path)
+        raw_markets = data.get("markets", [])
+        return [Market.model_validate(entry) for entry in raw_markets]
+
+    def get_market(self, market_id: str) -> Market:
+        for market in self.list_markets():
+            if market.id == market_id:
+                return market
+        raise MarketNotFoundError(f"Market not found: {market_id}")
+
+    def create_market(
+        self, name: str, departments: list[str] | None = None
+    ) -> Market:
+        cleaned_name = name.strip()
+        if not cleaned_name:
+            raise ValueError("Market name must not be blank")
+
+        market_id = slugify_market_id(cleaned_name)
+        if not market_id:
+            raise ValueError("Market name must contain alphanumeric characters")
+
+        markets = self.list_markets()
+        if any(existing.id == market_id for existing in markets):
+            raise MarketExistsError(f"Market already exists: {market_id}")
+
+        market = Market(
+            id=market_id,
+            name=cleaned_name,
+            departments=(
+                list(departments)
+                if departments is not None
+                else list(DEFAULT_DEPARTMENTS)
+            ),
+        )
+        markets.append(market)
+        self._save_markets(markets)
+        return market
+
+    def delete_market(self, market_id: str) -> None:
+        markets = self.list_markets()
+        remaining = [market for market in markets if market.id != market_id]
+        if len(remaining) == len(markets):
+            raise MarketNotFoundError(f"Market not found: {market_id}")
+        self._save_markets(remaining)
+
+    def update_market_departments(
+        self, market_id: str, departments: list[str]
+    ) -> Market:
+        markets = self.list_markets()
+        updated_market: Market | None = None
+        for index, market in enumerate(markets):
+            if market.id == market_id:
+                updated_market = Market(
+                    id=market.id,
+                    name=market.name,
+                    departments=list(departments),
+                )
+                markets[index] = updated_market
+                break
+
+        if updated_market is None:
+            raise MarketNotFoundError(f"Market not found: {market_id}")
+
+        self._save_markets(markets)
+        return updated_market
+
+    def load_item_cache(self) -> ItemCache:
+        data = _read_yaml(self.items_path)
+        if not data:
+            return ItemCache()
+        return ItemCache.model_validate(data)
+
+    def save_item_cache(self, cache: ItemCache) -> None:
+        _write_yaml_atomic(self.items_path, cache.model_dump())
+
+    def lookup_item_department(
+        self, cache: ItemCache, market: Market, normalized_name: str
+    ) -> str | None:
+        override = cache.market_overrides.get(market.id, {}).get(normalized_name)
+        if override is not None and override in market.departments:
+            return override
+
+        default = cache.defaults.get(normalized_name)
+        if default is not None and default in market.departments:
+            return default
+
+        return None
+
+    def record_item_department(
+        self,
+        cache: ItemCache,
+        market: Market,
+        normalized_name: str,
+        department: str,
+    ) -> None:
+        if normalized_name not in cache.defaults:
+            cache.defaults[normalized_name] = department
+        elif cache.defaults[normalized_name] != department:
+            cache.market_overrides.setdefault(market.id, {})[
+                normalized_name
+            ] = department
+        elif market.id in cache.market_overrides:
+            cache.market_overrides[market.id].pop(normalized_name, None)
+            if not cache.market_overrides[market.id]:
+                del cache.market_overrides[market.id]
+
+    def get_snapshot(
+        self, card_id: str, checklist_id: str
+    ) -> ChecklistSnapshot | None:
+        data = _read_yaml(self.snapshots_path)
+        key = f"{card_id}:{checklist_id}"
+        raw = data.get(key)
+        if raw is None:
+            return None
+        return ChecklistSnapshot.model_validate(raw)
+
+    def save_snapshot(
+        self, card_id: str, checklist_id: str, snapshot: ChecklistSnapshot
+    ) -> None:
+        data = _read_yaml(self.snapshots_path)
+        key = f"{card_id}:{checklist_id}"
+        data[key] = snapshot.model_dump()
+        _write_yaml_atomic(self.snapshots_path, data)
