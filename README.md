@@ -1,66 +1,77 @@
-# Trello Einkaufszettel Sorter
+# Trello Shopping List Sorter
 
-Schlanke Web-App (FastAPI + mobile Web-UI ohne CDN-Abhängigkeiten), um Trello-Checklisten passend zur Laufroute des jeweiligen Supermarkts zu sortieren. Betrieb und Tests laufen vollständig über Docker.
+A lightweight, self-hosted web app (FastAPI + mobile-friendly Web UI with zero CDN dependencies) that sorts Trello checklists to match the walking route of your chosen supermarket.
 
-## Voraussetzungen
+## Overview
+
+Shopping lists kept as Trello checklists tend to accumulate items in random order throughout the week, and manually reordering them in the Trello mobile app is tedious. This app lets you sort a Trello card's checklists with a single tap on your phone while Trello remains your shopping app.
+
+Key features:
+- **Multiple supermarkets**: Maintain a separate department walking order per store, and add or remove stores directly from the mobile Web UI.
+- **AI item classification (no external AI API key)**: New or free-form items are classified into departments in a single batched `agy -p` call and cached locally in human-readable YAML.
+- **Automatic route learning**: Detects manual item reorderings in Trello and updates the store's department order automatically (toggleable via `ENABLE_AI_LEARNING`).
+- **Safe, non-destructive sorting**: Checked and unchecked items are sorted together according to the store's layout (checked items are not pushed to the bottom). Before writing back to Trello, strict validation ensures the exact same items (identical IDs, names, and states) are preserved—if anything diverges, the checklist remains untouched.
+- **Docker-only workflow**: Both the application and test suite run completely inside Docker.
+
+## Prerequisites
 
 - Docker & Docker Compose
-- Trello-Konto mit API Key und Token
-- Authentifizierte `agy`-OAuth-Tokendatei auf dem Host (Standard: `~/.gemini/antigravity-cli/antigravity-oauth-token`); die `agy`-CLI selbst wird direkt im Docker-Image installiert
+- Trello account with an API Key and Token
+- Authenticated `agy` OAuth token file on the host (default: `~/.gemini/antigravity-cli/antigravity-oauth-token`); the `agy` CLI itself is installed directly in the Docker image
 
-## 1. `.env` konfigurieren
+## 1. Configure `.env`
 
-Beispielkonfiguration kopieren:
+Copy the example configuration:
 
 ```bash
 cp .env.example .env
 ```
 
-Wichtige Variablen in `.env`:
+Key variables in `.env`:
 
-- `TRELLO_API_KEY`: Im **Trello Power-Up Admin Portal** (`https://trello.com/power-ups/admin`) ein neues Power-Up erstellen und dort unter *API Key* den Schlüssel generieren.
-- `TRELLO_TOKEN`: Auf derselben Seite neben dem API Key über den Link *Token* generieren (Berechtigung für Lesen/Schreiben der gewünschten Boards bestätigen).
-- `TRELLO_DEFAULT_CARD_ID`: ID der Standard-Einkaufsliste (z. B. am Ende von `https://trello.com/c/<ID>.json` im Feld `"id"`).
-- `TRELLO_BOARD_ID` *(optional)*: Wenn gesetzt, bietet das Dropdown in der Web-UI alle offenen Karten des Boards zur Auswahl an; andernfalls wird nur `TRELLO_DEFAULT_CARD_ID` angezeigt.
-- `APP_AUTH_TOKEN` *(optional)*: Schützt alle `/api/*`-Endpunkte per `Authorization: Bearer <token>` oder `X-Auth-Token: <token>`.
-- `ENABLE_AI_LEARNING` *(Standard: `true`)*: Lernt aus manuellen Umsortierungen in Trello die Abteilungsreihenfolge pro Markt.
-- `AGY_AUTH_TOKEN_FILE`: Pfad auf dem Host zur `agy`-OAuth-Tokendatei (`antigravity-oauth-token`), die isoliert in den Container gemountet wird (lokale Host-Sessions bleiben sauber). Die `agy`-CLI wird direkt beim Docker-Build installiert.
+- `TRELLO_API_KEY`: Create a new Power-Up in the **Trello Power-Up Admin Portal** (`https://trello.com/power-ups/admin`) and generate the key under *API Key*.
+- `TRELLO_TOKEN`: On the same page next to the API Key, generate a token via the *Token* link (grant read/write access to the desired boards).
+- `TRELLO_DEFAULT_CARD_ID`: ID of the default shopping list card (e.g., from the `"id"` field at `https://trello.com/c/<ID>.json`).
+- `TRELLO_BOARD_ID` *(optional)*: When set, the dropdown in the Web UI lists all open cards on the board; otherwise only `TRELLO_DEFAULT_CARD_ID` is shown.
+- `APP_AUTH_TOKEN` *(optional)*: Protects all `/api/*` endpoints via `Authorization: Bearer <token>` or `X-Auth-Token: <token>`.
+- `ENABLE_AI_LEARNING` *(default: `true`)*: Learns each store's department order from manual reorderings in Trello.
+- `AGY_AUTH_TOKEN_FILE`: Host path to the `agy` OAuth token file (`antigravity-oauth-token`), which is mounted in isolation into the container (keeping local host sessions clean). The `agy` CLI is installed directly during the Docker build.
 
-> `.env` niemals committen.
+> Never commit `.env`.
 
-## 2. Starten
+## 2. Start the App
 
 ```bash
 docker compose up -d --build
 ```
 
-Danach ist die mobile Web-UI im LAN unter `http://<host-ip>:8000/` erreichbar (Port anpassbar über `APP_PORT`).
+The mobile Web UI is then available on your LAN at `http://<host-ip>:8000/` (port configurable via `APP_PORT`).
 
-- Bei gesetztem `APP_AUTH_TOKEN` einmalig `http://<host-ip>:8000/?token=<APP_AUTH_TOKEN>` öffnen – das Token wird im Browser gespeichert und automatisch aus der Adresszeile entfernt (oder bei einem `401` abgefragt).
-- Auf dem Smartphone kann die Seite über *Zum Home-Bildschirm* als App-Icon abgelegt werden.
+- If `APP_AUTH_TOKEN` is set, open `http://<host-ip>:8000/?token=<APP_AUTH_TOKEN>` once—the token is saved in the browser and automatically stripped from the address bar (or prompted on a `401`).
+- On a smartphone, use *Add to Home Screen* to save the page as an app icon.
 
-## 3. Tests ausführen
+## 3. Run Tests
 
-Alle Tests laufen isoliert im Docker-Container:
+All tests run isolated inside the Docker container:
 
 ```bash
 docker compose build && docker compose run --rm --no-deps app pytest -v
 ```
 
-## 4. Daten manuell bearbeiten (`./data`)
+## 4. Edit Data Manually (`./data`)
 
-Die App speichert alle Konfigurationen als lesbares UTF-8-YAML im gemounteten Ordner `./data`:
+The app stores all configuration and learned data as human-readable UTF-8 YAML in the mounted `./data` directory:
 
-- `data/markets.yaml`: Enthält alle Märkte und deren `departments`-Reihenfolge. Änderungen sind nach dem Speichern sofort beim nächsten Sortierlauf aktiv.
-- `data/item_cache.yaml`: Zuordnung normalisierter Artikelnamen zu Abteilungen unter `defaults` sowie marktspezifische Abweichungen unter `market_overrides.<market_id>`.
-- `data/snapshots.yaml`: Letzter sortierter Zustand pro Karte/Checkliste für die Erkennung manueller Umsortierungen (kann bei Bedarf geleert werden, um das Routenlernen zurückzusetzen).
+- `data/markets.yaml`: Contains all supermarkets and their `departments` order. Changes take effect immediately on the next sort run after saving.
+- `data/item_cache.yaml`: Maps normalized item names to departments under `defaults`, with store-specific overrides under `market_overrides.<market_id>`.
+- `data/snapshots.yaml`: Last sorted state per card/checklist used to detect manual reorderings (can be cleared to reset route learning).
 
-## API-Übersicht
+## API Overview
 
-- `GET /` – Mobile Web-UI
-- `GET /health` – Healthcheck (`{"status": "ok"}`)
-- `GET /api/markets` – Märkte auflisten
-- `POST /api/markets` – Neuen Markt anlegen (`{"name": "Rewe"}`)
-- `DELETE /api/markets/{market_id}` – Markt löschen
-- `GET /api/cards` – Verfügbare Trello-Karten inkl. `default_card_id`
-- `POST /api/sort` – Checklisten sortieren (`{"market_id": "rewe", "card_id": null}`)
+- `GET /` – Mobile Web UI
+- `GET /health` – Health check (`{"status": "ok"}`)
+- `GET /api/markets` – List supermarkets
+- `POST /api/markets` – Create a new supermarket (`{"name": "Rewe"}`)
+- `DELETE /api/markets/{market_id}` – Delete a supermarket
+- `GET /api/cards` – Available Trello cards including `default_card_id`
+- `POST /api/sort` – Sort checklists (`{"market_id": "rewe", "card_id": null}`)
