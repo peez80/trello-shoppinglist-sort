@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass, field
+import math
 import re
 
 from app.models import (
@@ -8,10 +9,12 @@ from app.models import (
     ChecklistSnapshot,
     ItemCache,
     Market,
+    SafetyValidationError,
 )
 from app.normalizer import normalize_item_name
 
 _HEADER_RE = re.compile(r"^---\s*(.+?)\s*$")
+_TRELLO_POS_STEP = 16384.0
 
 
 def parse_header_name(name: str) -> str | None:
@@ -294,3 +297,150 @@ def reconcile_market_from_headers(
         newly_added_departments=newly_added,
         deleted_departments=deleted,
     )
+
+
+@dataclass
+class HeaderPlacement:
+    department: str
+    existing_item: CheckItem | None
+    canonical_name: str
+    needs_rename: bool
+
+
+@dataclass
+class ChecklistSyncPlan:
+    active_departments: list[str]
+    header_placements: list[HeaderPlacement]
+    items_by_department: dict[str, list[CheckItem]]
+    header_ids_to_delete: list[str]
+    headers_to_create: list[str]
+
+
+def plan_checklist_sync(
+    orig_items: list[CheckItem],
+    sorted_shopping_items: list[CheckItem],
+    item_departments: dict[str, str],
+    market_departments: list[str],
+) -> ChecklistSyncPlan:
+    """Plan in-place header reuse, creation, deletion, and item grouping for one checklist."""
+    orig_headers, _ = partition_checklist_items(orig_items)
+
+    items_by_dept: dict[str, list[CheckItem]] = {}
+    for item in sorted_shopping_items:
+        dept = item_departments.get(item.id) or "Sonstiges"
+        items_by_dept.setdefault(dept, []).append(item)
+
+    active_departments: list[str] = [
+        dept for dept in market_departments if dept in items_by_dept
+    ]
+    for dept in items_by_dept:
+        if dept not in active_departments:
+            active_departments.append(dept)
+
+    reused_ids: set[str] = set()
+    header_placements: list[HeaderPlacement] = []
+    headers_to_create: list[str] = []
+
+    for dept in active_departments:
+        canonical = format_header_name(dept)
+        matched: CheckItem | None = None
+        for hdr in orig_headers:
+            if hdr.id in reused_ids:
+                continue
+            parsed = parse_header_name(hdr.name)
+            if parsed is not None and parsed.casefold() == dept.casefold():
+                matched = hdr
+                reused_ids.add(hdr.id)
+                break
+
+        if matched is not None:
+            header_placements.append(
+                HeaderPlacement(
+                    department=dept,
+                    existing_item=matched,
+                    canonical_name=canonical,
+                    needs_rename=(matched.name != canonical),
+                )
+            )
+        else:
+            header_placements.append(
+                HeaderPlacement(
+                    department=dept,
+                    existing_item=None,
+                    canonical_name=canonical,
+                    needs_rename=False,
+                )
+            )
+            headers_to_create.append(canonical)
+
+    header_ids_to_delete = [
+        hdr.id for hdr in orig_headers if hdr.id not in reused_ids
+    ]
+
+    return ChecklistSyncPlan(
+        active_departments=active_departments,
+        header_placements=header_placements,
+        items_by_department=items_by_dept,
+        header_ids_to_delete=header_ids_to_delete,
+        headers_to_create=headers_to_create,
+    )
+
+
+def validate_header_sync_safety(
+    orig_shopping_items: list[CheckItem],
+    orig_headers: list[CheckItem],
+    sorted_shopping_items: list[CheckItem],
+    headers_to_create: list[str],
+    header_ids_to_delete: list[str],
+) -> None:
+    """Verify header sync operations can never delete a shopping item or create non-header items."""
+    shopping_ids = {item.id for item in orig_shopping_items}
+    header_ids = {hdr.id for hdr in orig_headers}
+
+    if len(orig_shopping_items) != len(sorted_shopping_items):
+        raise SafetyValidationError(
+            "Shopping item count changed during header sync planning."
+        )
+
+    for del_id in header_ids_to_delete:
+        if del_id in shopping_ids:
+            raise SafetyValidationError(
+                f"Refusing to delete shopping item ID {del_id} as a category header."
+            )
+        if del_id not in header_ids:
+            raise SafetyValidationError(
+                f"Refusing to delete unknown non-header ID {del_id}."
+            )
+
+    for name in headers_to_create:
+        if not name.startswith("--- ") or parse_header_name(name) is None:
+            raise SafetyValidationError(
+                f"Refusing to create non-header item {name!r}."
+            )
+
+
+def compute_sync_position_updates(
+    orig_items: list[CheckItem],
+    final_items: list[CheckItem],
+) -> list[tuple[str, float]]:
+    """Compute minimal Trello position updates for the combined header+item final order."""
+    if not final_items:
+        return []
+
+    slots = [item.pos for item in sorted(orig_items, key=lambda item: item.pos)]
+    has_valid_slots = (
+        len(slots) == len(final_items)
+        and all(math.isfinite(pos) and pos > 0 for pos in slots)
+        and len(set(slots)) == len(slots)
+    )
+    target_positions = (
+        slots
+        if has_valid_slots
+        else [_TRELLO_POS_STEP * (idx + 1) for idx in range(len(final_items))]
+    )
+
+    return [
+        (item.id, target_pos)
+        for item, target_pos in zip(final_items, target_positions)
+        if item.pos != target_pos
+    ]

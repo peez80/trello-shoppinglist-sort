@@ -1,10 +1,14 @@
+import pytest
 from app.headers import (
     build_observed_sections,
+    compute_sync_position_updates,
     format_header_name,
     parse_header_name,
     partition_checklist_items,
+    plan_checklist_sync,
     reconcile_market_from_headers,
     resolve_department_name,
+    validate_header_sync_safety,
 )
 from app.models import (
     CheckItem,
@@ -12,6 +16,7 @@ from app.models import (
     ChecklistSnapshot,
     ItemCache,
     Market,
+    SafetyValidationError,
     SnapshotHeader,
     SnapshotItem,
 )
@@ -311,3 +316,58 @@ def test_reconcile_item_reassignment_rules(tmp_path):
     # Brand-new Cola appended at bottom -> NOT cached at all
     assert "cola" not in cache.defaults
     assert "cola" not in cache.market_overrides.get("hit", {})
+
+
+def test_plan_checklist_sync_reuses_headers_normalizes_and_deletes_empty_or_dupes():
+    orig_items = [
+        CheckItem(id="h_obst", name="---Obst", state="incomplete", pos=10),
+        CheckItem(id="h_obst_dup", name="--- obst", state="incomplete", pos=15),
+        CheckItem(id="h_empty", name="--- Tiefkühl", state="incomplete", pos=20),
+        CheckItem(id="i1", name="Äpfel", state="incomplete", pos=30),
+        CheckItem(id="i2", name="Milch", state="incomplete", pos=40),
+    ]
+    sorted_shopping = [orig_items[3], orig_items[4]]
+    item_depts = {"i1": "Obst", "i2": "Kühlregal"}
+    plan = plan_checklist_sync(
+        orig_items, sorted_shopping, item_depts, ["Obst", "Kühlregal", "Tiefkühl"]
+    )
+    assert plan.active_departments == ["Obst", "Kühlregal"]
+    assert plan.headers_to_create == ["--- Kühlregal"]
+    assert set(plan.header_ids_to_delete) == {"h_obst_dup", "h_empty"}
+    assert plan.header_placements[0].existing_item is not None
+    assert plan.header_placements[0].existing_item.id == "h_obst"
+    assert plan.header_placements[0].needs_rename is True
+    assert plan.header_placements[0].canonical_name == "--- Obst"
+    assert [i.id for i in plan.items_by_department["Obst"]] == ["i1"]
+    assert [i.id for i in plan.items_by_department["Kühlregal"]] == ["i2"]
+
+
+def test_validate_header_sync_safety_blocks_deleting_shopping_item_or_bad_create():
+    shopping = [CheckItem(id="i1", name="Milch", state="incomplete", pos=10)]
+    headers = [CheckItem(id="h1", name="--- Obst", state="incomplete", pos=5)]
+    validate_header_sync_safety(shopping, headers, shopping, ["--- Kühlregal"], ["h1"])
+
+    with pytest.raises(SafetyValidationError):
+        validate_header_sync_safety(shopping, headers, shopping, [], ["i1"])
+    with pytest.raises(SafetyValidationError):
+        validate_header_sync_safety(shopping, headers, shopping, ["Kühlregal"], [])
+
+
+def test_compute_sync_position_updates_reuses_slots_when_unchanged_and_resets_when_changed():
+    orig = [
+        CheckItem(id="h1", name="--- Obst", state="incomplete", pos=100.0),
+        CheckItem(id="i1", name="Äpfel", state="incomplete", pos=200.0),
+    ]
+    assert compute_sync_position_updates(orig, orig) == []
+
+    # Different count -> fresh 16384*N slots
+    expanded = [
+        CheckItem(id="h1", name="--- Obst", state="incomplete", pos=100.0),
+        CheckItem(id="i1", name="Äpfel", state="incomplete", pos=200.0),
+        CheckItem(id="h2", name="--- Milch", state="incomplete", pos=300.0),
+    ]
+    assert compute_sync_position_updates(orig, expanded) == [
+        ("h1", 16384.0),
+        ("i1", 32768.0),
+        ("h2", 49152.0),
+    ]
