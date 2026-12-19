@@ -62,7 +62,7 @@ class YamlStore:
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = Path(data_dir)
         self.markets_path = self.data_dir / "markets.yaml"
-        self.items_path = self.data_dir / "items.yaml"
+        self.item_cache_path = self.data_dir / "item_cache.yaml"
         self.snapshots_path = self.data_dir / "snapshots.yaml"
 
     def _save_markets(self, markets: list[Market]) -> None:
@@ -139,13 +139,13 @@ class YamlStore:
         return updated_market
 
     def load_item_cache(self) -> ItemCache:
-        data = _read_yaml(self.items_path)
+        data = _read_yaml(self.item_cache_path)
         if not data:
             return ItemCache()
         return ItemCache.model_validate(data)
 
     def save_item_cache(self, cache: ItemCache) -> None:
-        _write_yaml_atomic(self.items_path, cache.model_dump())
+        _write_yaml_atomic(self.item_cache_path, cache.model_dump())
 
     def lookup_item_department(
         self, cache: ItemCache, market: Market, normalized_name: str

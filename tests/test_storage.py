@@ -82,3 +82,38 @@ def test_snapshot_roundtrip_per_card_and_checklist(tmp_path):
 def test_slugify_handles_german_umlauts():
     assert slugify_market_id("Bäckerei Müller") == "baeckerei-mueller"
     assert slugify_market_id("Straße & Co.") == "strasse-co"
+
+
+def test_yaml_filenames_and_utf8_unescaped_output(tmp_path):
+    store = YamlStore(tmp_path)
+    rewe = store.create_market("Bäckerei Müller")
+    cache = store.load_item_cache()
+    store.record_item_department(cache, rewe, "milch", "Kühlregal")
+    store.save_item_cache(cache)
+    store.save_snapshot(
+        "card1",
+        "cl1",
+        ChecklistSnapshot(
+            market_id=rewe.id,
+            items=[SnapshotItem(id="i1", name="Äpfel", department="Obst & Gemüse")],
+        ),
+    )
+
+    markets_file = tmp_path / "markets.yaml"
+    item_cache_file = tmp_path / "item_cache.yaml"
+    snapshots_file = tmp_path / "snapshots.yaml"
+    assert markets_file.is_file()
+    assert item_cache_file.is_file()
+    assert snapshots_file.is_file()
+    assert not (tmp_path / "items.yaml").exists()
+
+    markets_text = markets_file.read_text(encoding="utf-8")
+    item_cache_text = item_cache_file.read_text(encoding="utf-8")
+    snapshots_text = snapshots_file.read_text(encoding="utf-8")
+    assert "Bäckerei Müller" in markets_text
+    assert "Obst & Gemüse" in markets_text
+    assert "Kühlregal" in item_cache_text
+    assert "Äpfel" in snapshots_text
+    assert "\\u" not in markets_text
+    assert "\\u" not in item_cache_text
+    assert "\\u" not in snapshots_text
