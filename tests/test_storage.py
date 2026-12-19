@@ -117,3 +117,49 @@ def test_yaml_filenames_and_utf8_unescaped_output(tmp_path):
     assert "\\u" not in markets_text
     assert "\\u" not in item_cache_text
     assert "\\u" not in snapshots_text
+
+
+def test_null_yaml_sections_load_cleanly(tmp_path):
+    store = YamlStore(tmp_path)
+    store.markets_path.write_text("markets:\n", encoding="utf-8")
+    store.item_cache_path.write_text(
+        "defaults:\nmarket_overrides:\n", encoding="utf-8"
+    )
+
+    assert store.list_markets() == []
+    cache = store.load_item_cache()
+    assert cache.defaults == {}
+    assert cache.market_overrides == {}
+
+    store.item_cache_path.write_text(
+        "defaults:\nmarket_overrides:\n  rewe:\n", encoding="utf-8"
+    )
+    cache_with_null_override = store.load_item_cache()
+    assert cache_with_null_override.defaults == {}
+    assert cache_with_null_override.market_overrides == {"rewe": {}}
+
+
+def test_delete_snapshot_removes_existing_and_noop_when_absent(tmp_path):
+    store = YamlStore(tmp_path)
+    # No-op when snapshots.yaml does not exist yet
+    store.delete_snapshot("card1", "cl1")
+    assert not store.snapshots_path.exists()
+
+    snap1 = ChecklistSnapshot(
+        market_id="rewe",
+        items=[SnapshotItem(id="i1", name="Äpfel", department="Obst & Gemüse")],
+    )
+    snap2 = ChecklistSnapshot(
+        market_id="rewe",
+        items=[SnapshotItem(id="i2", name="Cola", department="Getränke")],
+    )
+    store.save_snapshot("card1", "cl1", snap1)
+    store.save_snapshot("card1", "cl2", snap2)
+
+    store.delete_snapshot("card1", "cl1")
+    assert store.get_snapshot("card1", "cl1") is None
+    assert store.get_snapshot("card1", "cl2") == snap2
+
+    # No-op when key is absent
+    store.delete_snapshot("card1", "cl1")
+    assert store.get_snapshot("card1", "cl2") == snap2

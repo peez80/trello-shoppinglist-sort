@@ -11,6 +11,7 @@ from app.models import (
     SafetyValidationError,
     SnapshotItem,
     SortResult,
+    TrelloError,
 )
 from app.normalizer import normalize_item_name
 from app.storage import YamlStore
@@ -196,6 +197,8 @@ class SortService:
         }
         warnings: list[str] = []
 
+        effective_market = market
+        pending_departments: list[str] | None = None
         learning_applied = False
         learned_departments: list[str] | None = None
         if self._enable_ai_learning:
@@ -222,13 +225,15 @@ class SortService:
                     )
                 else:
                     if candidate != market.departments:
-                        market = self._store.update_market_departments(
-                            market.id, candidate
+                        pending_departments = list(candidate)
+                        effective_market = market.model_copy(
+                            update={"departments": list(candidate)}
                         )
-                        learned_departments = list(market.departments)
+                        learned_departments = list(candidate)
                         learning_applied = True
 
         cache = self._store.load_item_cache()
+        cache_dirty = False
         normalized_by_cl_item: dict[tuple[str, str], str] = {}
         unknowns: list[str] = []
         seen_unknowns: set[str] = set()
@@ -237,7 +242,7 @@ class SortService:
                 norm = normalize_item_name(item.name)
                 normalized_by_cl_item[(cl.id, item.id)] = norm
                 if (
-                    self._store.lookup_item_department(cache, market, norm) is None
+                    self._store.lookup_item_department(cache, effective_market, norm) is None
                     and norm not in seen_unknowns
                 ):
                     seen_unknowns.add(norm)
@@ -246,12 +251,17 @@ class SortService:
         newly_classified = 0
         fallback_departments: dict[str, str] = {}
         if unknowns:
-            classified = await self._agy.classify_items(unknowns, market.departments)
+            classified = await self._agy.classify_items(
+                unknowns, effective_market.departments
+            )
             for norm in unknowns:
                 dept = classified.get(norm)
-                if dept is not None and dept in market.departments:
-                    self._store.record_item_department(cache, market, norm, dept)
+                if dept is not None and dept in effective_market.departments:
+                    self._store.record_item_department(
+                        cache, effective_market, norm, dept
+                    )
                     newly_classified += 1
+                    cache_dirty = True
                 else:
                     fallback_departments[norm] = "Sonstiges"
                     if dept is None:
@@ -262,8 +272,6 @@ class SortService:
                         warnings.append(
                             f"Invalid AI department '{dept}' for '{norm}'; fell back to 'Sonstiges' without caching."
                         )
-            if newly_classified > 0:
-                self._store.save_item_cache(cache)
 
         planned_checklists: list[
             tuple[Checklist, list[CheckItem], list[tuple[str, float]], dict[str, str]]
@@ -274,7 +282,7 @@ class SortService:
             for item in orig_items:
                 norm = normalized_by_cl_item[(cl.id, item.id)]
                 dept = (
-                    self._store.lookup_item_department(cache, market, norm)
+                    self._store.lookup_item_department(cache, effective_market, norm)
                     or fallback_departments.get(norm)
                     or "Sonstiges"
                 )
@@ -283,20 +291,37 @@ class SortService:
             sorted_items = compute_sorted_items(
                 orig_items,
                 item_departments,
-                market.departments,
+                effective_market.departments,
             )
             validate_sort_integrity(orig_items, sorted_items)
             updates = compute_position_updates(orig_items, sorted_items)
             planned_checklists.append((cl, sorted_items, updates, item_departments))
 
-        for cl, _sorted_items, updates, _item_departments in planned_checklists:
-            for check_item_id, target_pos in updates:
-                await self._trello.update_check_item_pos(
-                    card_id,
-                    cl.id,
-                    check_item_id,
-                    target_pos,
-                )
+        if pending_departments is not None:
+            effective_market = self._store.update_market_departments(
+                effective_market.id, pending_departments
+            )
+        if cache_dirty:
+            self._store.save_item_cache(cache)
+
+        modified_checklists: list[str] = []
+        modified_set: set[str] = set()
+        try:
+            for cl, _sorted_items, updates, _item_departments in planned_checklists:
+                for check_item_id, target_pos in updates:
+                    await self._trello.update_check_item_pos(
+                        card_id,
+                        cl.id,
+                        check_item_id,
+                        target_pos,
+                    )
+                    if cl.id not in modified_set:
+                        modified_set.add(cl.id)
+                        modified_checklists.append(cl.id)
+        except TrelloError:
+            for cl_id in modified_checklists:
+                self._store.delete_snapshot(card_id, cl_id)
+            raise
 
         summaries: list[ChecklistSortSummary] = []
         total_items = 0

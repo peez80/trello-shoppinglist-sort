@@ -73,7 +73,7 @@ class YamlStore:
 
     def list_markets(self) -> list[Market]:
         data = _read_yaml(self.markets_path)
-        raw_markets = data.get("markets", [])
+        raw_markets = data.get("markets") or []
         return [Market.model_validate(entry) for entry in raw_markets]
 
     def get_market(self, market_id: str) -> Market:
@@ -142,7 +142,18 @@ class YamlStore:
         data = _read_yaml(self.item_cache_path)
         if not data:
             return ItemCache()
-        return ItemCache.model_validate(data)
+        normalized = dict(data)
+        if normalized.get("defaults") is None:
+            normalized["defaults"] = {}
+        raw_overrides = normalized.get("market_overrides")
+        if raw_overrides is None:
+            normalized["market_overrides"] = {}
+        elif isinstance(raw_overrides, dict):
+            normalized["market_overrides"] = {
+                market_id: ({} if items is None else items)
+                for market_id, items in raw_overrides.items()
+            }
+        return ItemCache.model_validate(normalized)
 
     def save_item_cache(self, cache: ItemCache) -> None:
         _write_yaml_atomic(self.item_cache_path, cache.model_dump())
@@ -194,4 +205,12 @@ class YamlStore:
         data = _read_yaml(self.snapshots_path)
         key = f"{card_id}:{checklist_id}"
         data[key] = snapshot.model_dump()
+        _write_yaml_atomic(self.snapshots_path, data)
+
+    def delete_snapshot(self, card_id: str, checklist_id: str) -> None:
+        data = _read_yaml(self.snapshots_path)
+        key = f"{card_id}:{checklist_id}"
+        if key not in data:
+            return
+        del data[key]
         _write_yaml_atomic(self.snapshots_path, data)
