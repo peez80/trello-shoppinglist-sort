@@ -1,7 +1,20 @@
 from collections import Counter
 import math
 
-from app.models import CheckItem, MovedItemEvent, SafetyValidationError, SnapshotItem
+from app.agy_client import AgyClient
+from app.models import (
+    CheckItem,
+    Checklist,
+    ChecklistSnapshot,
+    ChecklistSortSummary,
+    MovedItemEvent,
+    SafetyValidationError,
+    SnapshotItem,
+    SortResult,
+)
+from app.normalizer import normalize_item_name
+from app.storage import YamlStore
+from app.trello_client import TrelloClient
 
 _TRELLO_POS_STEP = 16384.0
 
@@ -157,3 +170,167 @@ def detect_moved_items(
             )
         )
     return events
+
+
+class SortService:
+    """Orchestrates market-aware checklist sorting, item caching, and route learning."""
+
+    def __init__(
+        self,
+        store: YamlStore,
+        trello: TrelloClient,
+        agy: AgyClient,
+        enable_ai_learning: bool = True,
+    ) -> None:
+        self._store = store
+        self._trello = trello
+        self._agy = agy
+        self._enable_ai_learning = enable_ai_learning
+
+    async def sort_card(self, market_id: str, card_id: str) -> SortResult:
+        """Sort all checklists on a card for the given market with safety validation."""
+        market = self._store.get_market(market_id)
+        checklists = await self._trello.get_card_checklists(card_id)
+        original_by_cl: dict[str, list[CheckItem]] = {
+            cl.id: list(cl.items) for cl in checklists
+        }
+        warnings: list[str] = []
+
+        learning_applied = False
+        learned_departments: list[str] | None = None
+        if self._enable_ai_learning:
+            all_moves: list[MovedItemEvent] = []
+            for cl in checklists:
+                snapshot = self._store.get_snapshot(card_id, cl.id)
+                if snapshot is None or snapshot.market_id != market.id:
+                    continue
+                all_moves.extend(
+                    detect_moved_items(cl.name, snapshot.items, original_by_cl[cl.id])
+                )
+
+            if all_moves:
+                candidate = await self._agy.learn_department_order(
+                    market.name,
+                    market.departments,
+                    all_moves,
+                )
+                try:
+                    validate_department_permutation(market.departments, candidate)
+                except SafetyValidationError as exc:
+                    warnings.append(
+                        f"Ignored invalid learned department order for '{market.name}': {exc}"
+                    )
+                else:
+                    if candidate != market.departments:
+                        market = self._store.update_market_departments(
+                            market.id, candidate
+                        )
+                        learned_departments = list(market.departments)
+                        learning_applied = True
+
+        cache = self._store.load_item_cache()
+        normalized_by_cl_item: dict[tuple[str, str], str] = {}
+        unknowns: list[str] = []
+        seen_unknowns: set[str] = set()
+        for cl in checklists:
+            for item in original_by_cl[cl.id]:
+                norm = normalize_item_name(item.name)
+                normalized_by_cl_item[(cl.id, item.id)] = norm
+                if (
+                    self._store.lookup_item_department(cache, market, norm) is None
+                    and norm not in seen_unknowns
+                ):
+                    seen_unknowns.add(norm)
+                    unknowns.append(norm)
+
+        newly_classified = 0
+        fallback_departments: dict[str, str] = {}
+        if unknowns:
+            classified = await self._agy.classify_items(unknowns, market.departments)
+            for norm in unknowns:
+                dept = classified.get(norm)
+                if dept is not None and dept in market.departments:
+                    self._store.record_item_department(cache, market, norm, dept)
+                    newly_classified += 1
+                else:
+                    fallback_departments[norm] = "Sonstiges"
+                    if dept is None:
+                        warnings.append(
+                            f"Missing AI department for '{norm}'; fell back to 'Sonstiges' without caching."
+                        )
+                    else:
+                        warnings.append(
+                            f"Invalid AI department '{dept}' for '{norm}'; fell back to 'Sonstiges' without caching."
+                        )
+            if newly_classified > 0:
+                self._store.save_item_cache(cache)
+
+        planned_checklists: list[
+            tuple[Checklist, list[CheckItem], list[tuple[str, float]], dict[str, str]]
+        ] = []
+        for cl in checklists:
+            orig_items = original_by_cl[cl.id]
+            item_departments: dict[str, str] = {}
+            for item in orig_items:
+                norm = normalized_by_cl_item[(cl.id, item.id)]
+                dept = (
+                    self._store.lookup_item_department(cache, market, norm)
+                    or fallback_departments.get(norm)
+                    or "Sonstiges"
+                )
+                item_departments[item.id] = dept
+
+            sorted_items = compute_sorted_items(
+                orig_items,
+                item_departments,
+                market.departments,
+            )
+            validate_sort_integrity(orig_items, sorted_items)
+            updates = compute_position_updates(orig_items, sorted_items)
+            planned_checklists.append((cl, sorted_items, updates, item_departments))
+
+        for cl, _sorted_items, updates, _item_departments in planned_checklists:
+            for check_item_id, target_pos in updates:
+                await self._trello.update_check_item_pos(
+                    card_id,
+                    cl.id,
+                    check_item_id,
+                    target_pos,
+                )
+
+        summaries: list[ChecklistSortSummary] = []
+        total_items = 0
+        for cl, sorted_items, updates, item_departments in planned_checklists:
+            snapshot = ChecklistSnapshot(
+                market_id=market.id,
+                items=[
+                    SnapshotItem(
+                        id=item.id,
+                        name=item.name,
+                        department=item_departments[item.id],
+                    )
+                    for item in sorted_items
+                ],
+            )
+            self._store.save_snapshot(card_id, cl.id, snapshot)
+            summaries.append(
+                ChecklistSortSummary(
+                    checklist_id=cl.id,
+                    checklist_name=cl.name,
+                    total_items=len(sorted_items),
+                    updated_items=len(updates),
+                )
+            )
+            total_items += len(sorted_items)
+
+        return SortResult(
+            card_id=card_id,
+            market_id=market.id,
+            market_name=market.name,
+            checklists=summaries,
+            total_items=total_items,
+            newly_classified=newly_classified,
+            learned_departments=learned_departments,
+            learning_applied=learning_applied,
+            warnings=warnings,
+        )
