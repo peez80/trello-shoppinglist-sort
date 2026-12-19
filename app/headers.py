@@ -13,22 +13,24 @@ from app.models import (
 )
 from app.normalizer import normalize_item_name
 
-_HEADER_RE = re.compile(r"^---\s*(.+?)\s*$")
+_HEADER_PREFIX_RE = re.compile(r"^---\s*(.+)$")
+_TRAILING_DASHES_RE = re.compile(r"(?:\s*-+)+\s*$")
+_HEADER_TRAILING_DASHES = "------------"
 _TRELLO_POS_STEP = 16384.0
 
 
 def parse_header_name(name: str) -> str | None:
     """Return the trimmed category name if `name` is a `--- <Kategorie>` header, else None."""
-    match = _HEADER_RE.match(name.strip())
+    match = _HEADER_PREFIX_RE.match(name.strip())
     if not match:
         return None
-    category = match.group(1).strip()
+    category = _TRAILING_DASHES_RE.sub("", match.group(1)).strip()
     return category or None
 
 
 def format_header_name(department: str) -> str:
-    """Format a department name into the canonical `--- <Kategorie>` header text."""
-    return f"--- {department.strip()}"
+    """Format a department name into the canonical `--- <Kategorie> ------------` header text."""
+    return f"--- {department.strip()} {_HEADER_TRAILING_DASHES}"
 
 
 def partition_checklist_items(

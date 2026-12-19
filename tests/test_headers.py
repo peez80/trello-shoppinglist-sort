@@ -26,11 +26,16 @@ from app.storage import YamlStore
 def test_parse_and_format_header_name():
     assert parse_header_name("--- Obst") == "Obst"
     assert parse_header_name("---Obst") == "Obst"
+    assert parse_header_name("--- Obst ------------") == "Obst"
+    assert parse_header_name("--- Obst ---") == "Obst"
+    assert parse_header_name("--- Non-Food ------------") == "Non-Food"
     assert parse_header_name("  ---  Obst & Gemüse  ") == "Obst & Gemüse"
     assert parse_header_name("---") is None
     assert parse_header_name("---   ") is None
+    assert parse_header_name("------") is None
+    assert parse_header_name("--- ------------") is None
     assert parse_header_name("Äpfel") is None
-    assert format_header_name("Obst") == "--- Obst"
+    assert format_header_name("Obst") == "--- Obst ------------"
 
 
 def test_build_observed_sections_maps_items_below_headers_and_handles_duplicates():
@@ -332,12 +337,12 @@ def test_plan_checklist_sync_reuses_headers_normalizes_and_deletes_empty_or_dupe
         orig_items, sorted_shopping, item_depts, ["Obst", "Kühlregal", "Tiefkühl"]
     )
     assert plan.active_departments == ["Obst", "Kühlregal"]
-    assert plan.headers_to_create == ["--- Kühlregal"]
+    assert plan.headers_to_create == ["--- Kühlregal ------------"]
     assert set(plan.header_ids_to_delete) == {"h_obst_dup", "h_empty"}
     assert plan.header_placements[0].existing_item is not None
     assert plan.header_placements[0].existing_item.id == "h_obst"
     assert plan.header_placements[0].needs_rename is True
-    assert plan.header_placements[0].canonical_name == "--- Obst"
+    assert plan.header_placements[0].canonical_name == "--- Obst ------------"
     assert [i.id for i in plan.items_by_department["Obst"]] == ["i1"]
     assert [i.id for i in plan.items_by_department["Kühlregal"]] == ["i2"]
 

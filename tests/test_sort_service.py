@@ -306,7 +306,12 @@ async def test_hallucinated_department_falls_back_to_sonstiges_without_polluting
     assert store.load_item_cache().market_overrides == {}
     # Cola (Getränke) + its header move before Geheimartikel (fallback Sonstiges) + its header
     final_names = [i.name for i in sorted(trello.checklists[0].items, key=lambda i: i.pos)]
-    assert final_names == ["--- Getränke", "Cola", "--- Sonstiges", "Geheimartikel"]
+    assert final_names == [
+        "--- Getränke ------------",
+        "Cola",
+        "--- Sonstiges ------------",
+        "Geheimartikel",
+    ]
     snapshot = store.get_snapshot("card1", "cl1")
     assert snapshot is not None
     assert [(item.id, item.department) for item in snapshot.items] == [
@@ -557,9 +562,9 @@ async def test_sort_creates_active_headers_and_second_sort_reuses_ids(tmp_path):
     assert res1.total_items == 2
     ordered1 = sorted(trello.checklists[0].items, key=lambda i: i.pos)
     assert [i.name for i in ordered1] == [
-        "--- Obst & Gemüse",
+        "--- Obst & Gemüse ------------",
         "Äpfel",
-        "--- Getränke",
+        "--- Getränke ------------",
         "Cola",
     ]
     assert ordered1[1].state == "complete"
@@ -607,7 +612,7 @@ async def test_split_category_in_trello_creates_new_departments_and_reclassifies
     # User deletes "--- Obst & Gemüse", adds "--- Obst" above Birnen (manual assignment)
     # and adds "--- Gemüse" at the bottom so Paprika stays under a pre-existing header (or top) -> AI reclassifies Paprika!
     cl = trello.checklists[0]
-    cl.items = [i for i in cl.items if i.name != "--- Obst & Gemüse"]
+    cl.items = [i for i in cl.items if i.name != "--- Obst & Gemüse ------------"]
     cl.items.append(CheckItem(id="u_obst", name="--- Obst", state="incomplete", pos=1000))
     cl.items.append(CheckItem(id="u_gem", name="--- Gemüse", state="incomplete", pos=90000))
     # Paprika sits above any header (pos 500 -> observed_section=None -> AI reclassifies!),
@@ -625,7 +630,14 @@ async def test_split_category_in_trello_creates_new_departments_and_reclassifies
     assert agy2.classify_calls[0][0] == ["paprika"]
     assert store.get_market("hit").departments == ["Obst", "Getränke", "Gemüse", "Sonstiges"]
     ordered = [i.name for i in sorted(trello.checklists[0].items, key=lambda i: i.pos)]
-    assert ordered == ["--- Obst", "Birnen", "--- Getränke", "Cola", "--- Gemüse", "Paprika"]
+    assert ordered == [
+        "--- Obst ------------",
+        "Birnen",
+        "--- Getränke ------------",
+        "Cola",
+        "--- Gemüse ------------",
+        "Paprika",
+    ]
     assert store.load_item_cache().market_overrides["hit"]["birnen"] == "Obst"
     assert store.load_item_cache().market_overrides["hit"]["paprika"] == "Gemüse"
 
@@ -650,9 +662,9 @@ async def test_moving_header_reorders_market_without_ai_call(tmp_path):
     svc = SortService(store, trello, agy, enable_ai_learning=True)
     await svc.sort_card("hit", "card1")
 
-    # Drag "--- Getränke" header above "--- Obst & Gemüse"
+    # Drag "--- Getränke ------------" header above "--- Obst & Gemüse ------------"
     for idx, item in enumerate(trello.checklists[0].items):
-        if item.name == "--- Getränke":
+        if item.name == "--- Getränke ------------":
             trello.checklists[0].items[idx] = item.model_copy(update={"pos": 1.0})
 
     res = await svc.sort_card("hit", "card1")
@@ -660,7 +672,12 @@ async def test_moving_header_reorders_market_without_ai_call(tmp_path):
     assert len(agy.learn_calls) == 0
     assert store.get_market("hit").departments == ["Getränke", "Obst & Gemüse", "Sonstiges"]
     ordered = [i.name for i in sorted(trello.checklists[0].items, key=lambda i: i.pos)]
-    assert ordered == ["--- Getränke", "Cola", "--- Obst & Gemüse", "Äpfel"]
+    assert ordered == [
+        "--- Getränke ------------",
+        "Cola",
+        "--- Obst & Gemüse ------------",
+        "Äpfel",
+    ]
 
 
 @pytest.mark.asyncio
@@ -693,7 +710,7 @@ async def test_moving_item_under_other_header_saves_market_override(tmp_path):
     assert len(agy.learn_calls) == 0
     assert store.load_item_cache().market_overrides["hit"]["mais"] == "Kühlregal"
     ordered = [i.name for i in sorted(trello.checklists[0].items, key=lambda i: i.pos)]
-    assert ordered == ["--- Kühlregal", "Käse", "Mais"]
+    assert ordered == ["--- Kühlregal ------------", "Käse", "Mais"]
 
 
 @pytest.mark.asyncio
@@ -722,7 +739,12 @@ async def test_market_switch_ignores_previous_market_headers_and_replaces_them(t
     assert res_aldi.learning_applied is False
     assert store.get_market("aldi").departments == ["Obst & Gemüse", "Getränke", "Sonstiges"]
     ordered = [i.name for i in sorted(trello.checklists[0].items, key=lambda i: i.pos)]
-    assert ordered == ["--- Obst & Gemüse", "Äpfel", "--- Getränke", "Cola"]
+    assert ordered == [
+        "--- Obst & Gemüse ------------",
+        "Äpfel",
+        "--- Getränke ------------",
+        "Cola",
+    ]
 
 
 @pytest.mark.asyncio
@@ -813,7 +835,12 @@ async def test_mid_delete_trello_error_during_market_switch_preserves_switch_gua
     assert res_retry.learning_applied is False
     assert store.get_market("aldi").departments == ["Obst & Gemüse", "Getränke", "Sonstiges"]
     ordered = [i.name for i in sorted(trello.checklists[0].items, key=lambda i: i.pos)]
-    assert ordered == ["--- Obst & Gemüse", "Äpfel", "--- Getränke", "Cola"]
+    assert ordered == [
+        "--- Obst & Gemüse ------------",
+        "Äpfel",
+        "--- Getränke ------------",
+        "Cola",
+    ]
 
 
 @pytest.mark.asyncio
@@ -842,7 +869,13 @@ async def test_end_to_end_review_focus_edge_cases(tmp_path):
     # Duplicate "--- obst" deleted, first "---Obst" reused and normalized to "--- Obst", "---   " preserved
     assert ("cl1", "h2") in trello.deleted
     ordered1 = sorted(trello.checklists[0].items, key=lambda i: i.pos)
-    assert [i.name for i in ordered1] == ["--- Obst", "Äpfel", "Birnen", "--- Sonstiges", "---   "]
+    assert [i.name for i in ordered1] == [
+        "--- Obst ------------",
+        "Äpfel",
+        "Birnen",
+        "--- Sonstiges ------------",
+        "---   ",
+    ]
     assert ordered1[0].id == "h1"
 
     # Append brand-new item "Milch" at bottom below "--- Sonstiges" -> classified by AI, NOT cached as Sonstiges
