@@ -129,20 +129,23 @@ def reconcile_market_from_headers(
                     for cl_hdrs in headers_by_cl.values()
                     for hdr in cl_hdrs
                 )
-                if not other_header_uses_old:
+                old_dept_removed_or_replaced = not other_header_uses_old
+                if old_dept_removed_or_replaced:
                     departments = [d for d in departments if d != old_dept]
             else:
                 new_dept = new_raw
+                old_dept_removed_or_replaced = True
                 departments = [new_dept if d == old_dept else d for d in departments]
 
             renamed_map[old_dept] = new_dept
 
-            overrides = cache.market_overrides.get(market.id)
-            if overrides:
-                for norm_name, dept_val in list(overrides.items()):
-                    if dept_val == old_dept:
-                        overrides[norm_name] = new_dept
-                        cache_dirty = True
+            if old_dept_removed_or_replaced:
+                overrides = cache.market_overrides.get(market.id)
+                if overrides:
+                    for norm_name, dept_val in list(overrides.items()):
+                        if dept_val == old_dept:
+                            overrides[norm_name] = new_dept
+                            cache_dirty = True
 
             for item in shopping_by_cl[cl.id]:
                 snap_item = snap_items_by_id.get(item.id)
@@ -162,9 +165,16 @@ def reconcile_market_from_headers(
             continue
 
         cl_headers = headers_by_cl[cl.id]
+        snap_header_ids = (
+            {hdr.id for hdr in snapshot.headers}
+            if snapshot is not None and snapshot.market_id == market.id
+            else set()
+        )
         parsed_names = [parse_header_name(hdr.name) for hdr in cl_headers]
-        for idx, raw_name in enumerate(parsed_names):
+        for idx, (hdr, raw_name) in enumerate(zip(cl_headers, parsed_names)):
             if raw_name is None:
+                continue
+            if hdr.id in snap_header_ids:
                 continue
             if resolve_department_name(raw_name, departments) is not None:
                 continue
@@ -235,7 +245,7 @@ def reconcile_market_from_headers(
         departments = ["Sonstiges"]
 
     # Step 4: Detect reordered headers (same-market snapshots only)
-    reordered_depts: set[str] = set()
+    reordered_cl_ids: set[str] = set()
     for cl in checklists:
         snapshot = snapshots_by_cl.get(cl.id)
         if snapshot is None or snapshot.market_id != market.id:
@@ -256,10 +266,7 @@ def reconcile_market_from_headers(
             slots = sorted(departments.index(dept) for dept in observed_order)
             current_rel = [departments[slot] for slot in slots]
             if current_rel != observed_order:
-                for cur_d, obs_d in zip(current_rel, observed_order):
-                    if cur_d != obs_d:
-                        reordered_depts.add(cur_d)
-                        reordered_depts.add(obs_d)
+                reordered_cl_ids.add(cl.id)
                 for slot, dept in zip(slots, observed_order):
                     departments[slot] = dept
 
@@ -289,7 +296,7 @@ def reconcile_market_from_headers(
 
             if (
                 snap_item.department in deleted
-                or effective_prev in reordered_depts
+                or cl.id in reordered_cl_ids
             ) and resolved_sec not in newly_added:
                 continue
 

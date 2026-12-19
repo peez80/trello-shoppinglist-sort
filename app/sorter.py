@@ -440,7 +440,19 @@ class SortService:
                 )
         except TrelloError:
             for cl_id in modified_checklists:
-                self._store.delete_snapshot(card_id, cl_id)
+                prior_snap = snapshots_by_cl.get(cl_id)
+                if prior_snap is not None and prior_snap.market_id != market.id:
+                    self._store.save_snapshot(
+                        card_id,
+                        cl_id,
+                        ChecklistSnapshot(
+                            market_id=prior_snap.market_id,
+                            items=[],
+                            headers=[],
+                        ),
+                    )
+                else:
+                    self._store.delete_snapshot(card_id, cl_id)
             raise
 
         summaries: list[ChecklistSortSummary] = []
