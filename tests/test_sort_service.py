@@ -592,7 +592,7 @@ async def test_split_category_in_trello_creates_new_departments_and_reclassifies
                 id="cl1",
                 name="Einkauf",
                 items=[
-                    CheckItem(id="i1", name="Birnen", state="incomplete", pos=100),
+                    CheckItem(id="i1", name="Ananas", state="incomplete", pos=100),
                     CheckItem(id="i2", name="Paprika", state="incomplete", pos=200),
                     CheckItem(id="i3", name="Cola", state="incomplete", pos=300),
                 ],
@@ -601,7 +601,7 @@ async def test_split_category_in_trello_creates_new_departments_and_reclassifies
     )
     agy = FakeAgy(
         classify_map={
-            "birnen": "Obst & Gemüse",
+            "ananas": "Obst & Gemüse",
             "paprika": "Obst & Gemüse",
             "cola": "Getränke",
         }
@@ -609,36 +609,30 @@ async def test_split_category_in_trello_creates_new_departments_and_reclassifies
     svc = SortService(store, trello, agy, enable_ai_learning=True)
     await svc.sort_card("hit", "card1")
 
-    # User deletes "--- Obst & Gemüse", adds "--- Obst" above Birnen (manual assignment)
-    # and adds "--- Gemüse" at the bottom so Paprika stays under a pre-existing header (or top) -> AI reclassifies Paprika!
+    # User renames "--- Obst & Gemüse ------------" to "--- Gemüse" (leaving Ananas physically under Gemüse!)
+    # and adds "--- Obst" at the bottom -> AI must reclassify ALL items cleanly without trusting position!
     cl = trello.checklists[0]
-    cl.items = [i for i in cl.items if i.name != "--- Obst & Gemüse ------------"]
-    cl.items.append(CheckItem(id="u_obst", name="--- Obst", state="incomplete", pos=1000))
-    cl.items.append(CheckItem(id="u_gem", name="--- Gemüse", state="incomplete", pos=90000))
-    # Paprika sits above any header (pos 500 -> observed_section=None -> AI reclassifies!),
-    # Birnen sits directly under newly added "--- Obst" (pos 5000 -> cached immediately as Obst)
     for idx, item in enumerate(cl.items):
-        if item.id == "i2":
-            cl.items[idx] = item.model_copy(update={"pos": 500.0})
-        elif item.id == "i1":
-            cl.items[idx] = item.model_copy(update={"pos": 5000.0})
+        if item.name == "--- Obst & Gemüse ------------":
+            cl.items[idx] = item.model_copy(update={"name": "--- Gemüse"})
+    cl.items.append(CheckItem(id="u_obst", name="--- Obst", state="incomplete", pos=90000))
 
-    agy2 = FakeAgy(classify_map={"paprika": "Gemüse", "birnen": "Obst"})
+    agy2 = FakeAgy(classify_map={"ananas": "Obst", "paprika": "Gemüse", "cola": "Getränke"})
     res2 = await SortService(store, trello, agy2, enable_ai_learning=True).sort_card("hit", "card1")
     assert res2.learning_applied is True
     assert len(agy2.classify_calls) == 1
-    assert agy2.classify_calls[0][0] == ["paprika"]
-    assert store.get_market("hit").departments == ["Obst", "Getränke", "Gemüse", "Sonstiges"]
+    assert set(agy2.classify_calls[0][0]) == {"ananas", "paprika", "cola"}
+    assert store.get_market("hit").departments == ["Gemüse", "Getränke", "Obst", "Sonstiges"]
     ordered = [i.name for i in sorted(trello.checklists[0].items, key=lambda i: i.pos)]
     assert ordered == [
-        "--- Obst ------------",
-        "Birnen",
-        "--- Getränke ------------",
-        "Cola",
         "--- Gemüse ------------",
         "Paprika",
+        "--- Getränke ------------",
+        "Cola",
+        "--- Obst ------------",
+        "Ananas",
     ]
-    assert store.load_item_cache().market_overrides["hit"]["birnen"] == "Obst"
+    assert store.load_item_cache().market_overrides["hit"]["ananas"] == "Obst"
     assert store.load_item_cache().market_overrides["hit"]["paprika"] == "Gemüse"
 
 

@@ -76,6 +76,7 @@ class HeaderReconcileResult:
     cache_dirty: bool
     newly_added_departments: set[str] = field(default_factory=set)
     deleted_departments: set[str] = field(default_factory=set)
+    categories_changed: bool = False
 
 
 def reconcile_market_from_headers(
@@ -108,8 +109,6 @@ def reconcile_market_from_headers(
             continue
 
         current_headers_by_id = {hdr.id: hdr for hdr in headers_by_cl[cl.id]}
-        snap_items_by_id = {si.id: si for si in snapshot.items}
-        cl_sections = sections_by_cl[cl.id]
 
         for snap_hdr in snapshot.headers:
             current_hdr = current_headers_by_id.get(snap_hdr.id)
@@ -144,20 +143,13 @@ def reconcile_market_from_headers(
             if old_dept_removed_or_replaced:
                 overrides = cache.market_overrides.get(market.id)
                 if overrides:
-                    for norm_name, dept_val in list(overrides.items()):
-                        if dept_val == old_dept:
-                            overrides[norm_name] = new_dept
-                            cache_dirty = True
-
-            for item in shopping_by_cl[cl.id]:
-                snap_item = snap_items_by_id.get(item.id)
-                if snap_item is None or snap_item.department != old_dept:
-                    continue
-                if cl_sections.get(item.id) == new_raw:
-                    record_item_department(
-                        cache, market, normalize_item_name(item.name), new_dept
-                    )
-                    cache_dirty = True
+                    for norm_name in [
+                        k for k, v in overrides.items() if v == old_dept
+                    ]:
+                        del overrides[norm_name]
+                        cache_dirty = True
+                    if not overrides:
+                        del cache.market_overrides[market.id]
 
     # Step 2: Detect newly added departments (skip completely on market switch)
     for cl in checklists:
@@ -272,40 +264,37 @@ def reconcile_market_from_headers(
                 for slot, dept in zip(slots, observed_order):
                     departments[slot] = dept
 
-    # Step 5: Detect existing shopping items dragged under a different header
-    for cl in checklists:
-        snapshot = snapshots_by_cl.get(cl.id)
-        if snapshot is None or snapshot.market_id != market.id:
-            continue
+    categories_changed = bool(newly_added or deleted or renamed_map)
 
-        snap_items_by_id = {si.id: si for si in snapshot.items}
-        cl_sections = sections_by_cl[cl.id]
-        for item in shopping_by_cl[cl.id]:
-            snap_item = snap_items_by_id.get(item.id)
-            if snap_item is None:
+    # Step 5: Detect existing shopping items dragged under a different header.
+    # When categories were added, renamed, or deleted, skip position-based assumptions
+    # so the AI reclassifies all items cleanly against the updated categories.
+    if not categories_changed:
+        for cl in checklists:
+            snapshot = snapshots_by_cl.get(cl.id)
+            if snapshot is None or snapshot.market_id != market.id:
+                continue
+            if cl.id in reordered_cl_ids:
                 continue
 
-            raw_sec = cl_sections.get(item.id)
-            if raw_sec is None:
-                continue
-            resolved_sec = resolve_department_name(raw_sec, departments)
-            if resolved_sec is None:
-                continue
+            snap_items_by_id = {si.id: si for si in snapshot.items}
+            cl_sections = sections_by_cl[cl.id]
+            for item in shopping_by_cl[cl.id]:
+                snap_item = snap_items_by_id.get(item.id)
+                if snap_item is None:
+                    continue
 
-            effective_prev = renamed_map.get(snap_item.department, snap_item.department)
-            if resolved_sec == effective_prev:
-                continue
+                raw_sec = cl_sections.get(item.id)
+                if raw_sec is None:
+                    continue
+                resolved_sec = resolve_department_name(raw_sec, departments)
+                if resolved_sec is None or resolved_sec == snap_item.department:
+                    continue
 
-            if (
-                snap_item.department in deleted
-                or cl.id in reordered_cl_ids
-            ) and resolved_sec not in newly_added:
-                continue
-
-            record_item_department(
-                cache, market, normalize_item_name(item.name), resolved_sec
-            )
-            cache_dirty = True
+                record_item_department(
+                    cache, market, normalize_item_name(item.name), resolved_sec
+                )
+                cache_dirty = True
 
     return HeaderReconcileResult(
         departments=departments,
@@ -313,6 +302,7 @@ def reconcile_market_from_headers(
         cache_dirty=cache_dirty,
         newly_added_departments=newly_added,
         deleted_departments=deleted,
+        categories_changed=categories_changed,
     )
 
 
