@@ -1,0 +1,313 @@
+from app.headers import (
+    build_observed_sections,
+    format_header_name,
+    parse_header_name,
+    partition_checklist_items,
+    reconcile_market_from_headers,
+    resolve_department_name,
+)
+from app.models import (
+    CheckItem,
+    Checklist,
+    ChecklistSnapshot,
+    ItemCache,
+    Market,
+    SnapshotHeader,
+    SnapshotItem,
+)
+from app.storage import YamlStore
+
+
+def test_parse_and_format_header_name():
+    assert parse_header_name("--- Obst") == "Obst"
+    assert parse_header_name("---Obst") == "Obst"
+    assert parse_header_name("  ---  Obst & Gemüse  ") == "Obst & Gemüse"
+    assert parse_header_name("---") is None
+    assert parse_header_name("---   ") is None
+    assert parse_header_name("Äpfel") is None
+    assert format_header_name("Obst") == "--- Obst"
+
+
+def test_build_observed_sections_maps_items_below_headers_and_handles_duplicates():
+    items = [
+        CheckItem(id="i0", name="Brot", state="incomplete", pos=10),
+        CheckItem(id="h1", name="--- Obst", state="incomplete", pos=20),
+        CheckItem(id="i1", name="Äpfel", state="incomplete", pos=30),
+        CheckItem(id="h2", name="--- obst", state="incomplete", pos=40),
+        CheckItem(id="i2", name="Birnen", state="incomplete", pos=50),
+        CheckItem(id="i3", name="---", state="incomplete", pos=60),
+    ]
+    headers, shopping = partition_checklist_items(items)
+    assert [h.id for h in headers] == ["h1", "h2"]
+    assert [s.id for s in shopping] == ["i0", "i1", "i2", "i3"]
+
+    sections = build_observed_sections(items)
+    assert sections == {
+        "i0": None,
+        "i1": "Obst",
+        "i2": "obst",
+        "i3": "obst",
+    }
+    assert resolve_department_name("obst", ["Obst", "Gemüse"]) == "Obst"
+    assert resolve_department_name("Unbekannt", ["Obst", "Gemüse"]) is None
+
+
+def test_reconcile_adds_new_department_at_neighbor_position_and_case_dedups(tmp_path):
+    store = YamlStore(tmp_path)
+    market = Market(
+        id="hit",
+        name="HIT",
+        departments=["Backwaren", "Kühlregal", "Sonstiges"],
+    )
+    cl = Checklist(
+        id="cl1",
+        name="Einkauf",
+        items=[
+            CheckItem(id="h1", name="--- Backwaren", state="incomplete", pos=10),
+            CheckItem(id="h_new", name="--- Obst", state="incomplete", pos=20),
+            CheckItem(id="h_dup", name="--- backwaren", state="incomplete", pos=25),
+            CheckItem(id="h2", name="--- Kühlregal", state="incomplete", pos=30),
+        ],
+    )
+    cache = ItemCache()
+    res = reconcile_market_from_headers(
+        market,
+        [cl],
+        {"cl1": None},
+        cache,
+        store.record_item_department,
+    )
+    assert res.departments == ["Backwaren", "Obst", "Kühlregal", "Sonstiges"]
+    assert res.market_changed is True
+    assert res.newly_added_departments == {"Obst"}
+
+
+def test_reconcile_market_switch_adopts_zero_headers(tmp_path):
+    store = YamlStore(tmp_path)
+    market = Market(id="aldi", name="Aldi", departments=["Obst & Gemüse", "Getränke", "Sonstiges"])
+    cl = Checklist(
+        id="cl1",
+        name="Einkauf",
+        items=[
+            CheckItem(id="h1", name="--- Bio-Ecke", state="incomplete", pos=10),
+            CheckItem(id="i1", name="Äpfel", state="incomplete", pos=20),
+        ],
+    )
+    prev_snap = ChecklistSnapshot(
+        market_id="rewe",
+        items=[SnapshotItem(id="i1", name="Äpfel", department="Bio-Ecke")],
+        headers=[SnapshotHeader(id="h1", department="Bio-Ecke")],
+    )
+    cache = ItemCache()
+    res = reconcile_market_from_headers(
+        market,
+        [cl],
+        {"cl1": prev_snap},
+        cache,
+        store.record_item_department,
+    )
+    assert res.departments == ["Obst & Gemüse", "Getränke", "Sonstiges"]
+    assert res.market_changed is False
+    assert res.newly_added_departments == set()
+
+
+def test_reconcile_renames_header_and_merges_when_target_exists(tmp_path):
+    store = YamlStore(tmp_path)
+    # 1. Rename to new name
+    market = Market(id="hit", name="HIT", departments=["Obst & Gemüse", "Kühlregal", "Sonstiges"])
+    snap = ChecklistSnapshot(
+        market_id="hit",
+        items=[SnapshotItem(id="i1", name="Paprika", department="Obst & Gemüse")],
+        headers=[SnapshotHeader(id="h1", department="Obst & Gemüse")],
+    )
+    cl = Checklist(
+        id="cl1",
+        name="Einkauf",
+        items=[
+            CheckItem(id="h1", name="--- Gemüse", state="incomplete", pos=10),
+            CheckItem(id="i1", name="Paprika", state="incomplete", pos=20),
+        ],
+    )
+    cache = ItemCache(
+        defaults={"paprika": "Obst & Gemüse", "zwiebeln": "Sonstiges"},
+        market_overrides={"hit": {"zwiebeln": "Obst & Gemüse"}},
+    )
+    res = reconcile_market_from_headers(
+        market, [cl], {"cl1": snap}, cache, store.record_item_department
+    )
+    assert res.departments == ["Gemüse", "Kühlregal", "Sonstiges"]
+    assert res.market_changed is True
+    assert cache.market_overrides["hit"]["zwiebeln"] == "Gemüse"
+    assert cache.market_overrides["hit"]["paprika"] == "Gemüse"
+
+    # 2. Rename to already-existing department -> merge
+    market2 = Market(id="hit", name="HIT", departments=["Obst", "Obst & Gemüse", "Sonstiges"])
+    snap2 = ChecklistSnapshot(
+        market_id="hit",
+        items=[SnapshotItem(id="i1", name="Birnen", department="Obst")],
+        headers=[SnapshotHeader(id="h1", department="Obst")],
+    )
+    cl2 = Checklist(
+        id="cl1",
+        name="Einkauf",
+        items=[
+            CheckItem(id="h1", name="--- Obst & Gemüse", state="incomplete", pos=10),
+            CheckItem(id="i1", name="Birnen", state="incomplete", pos=20),
+        ],
+    )
+    cache2 = ItemCache(
+        defaults={"birnen": "Obst"},
+        market_overrides={"hit": {"trauben": "Obst"}},
+    )
+    res2 = reconcile_market_from_headers(
+        market2, [cl2], {"cl1": snap2}, cache2, store.record_item_department
+    )
+    assert res2.departments == ["Obst & Gemüse", "Sonstiges"]
+    assert cache2.market_overrides["hit"]["trauben"] == "Obst & Gemüse"
+    assert cache2.market_overrides["hit"]["birnen"] == "Obst & Gemüse"
+
+
+def test_reconcile_deletes_missing_snapshot_header_and_guards_empty_departments(tmp_path):
+    store = YamlStore(tmp_path)
+    market = Market(
+        id="hit",
+        name="HIT",
+        departments=["Obst & Gemüse", "Tiefkühl", "Getränke", "Sonstiges"],
+    )
+    snap = ChecklistSnapshot(
+        market_id="hit",
+        items=[
+            SnapshotItem(id="i1", name="Äpfel", department="Obst & Gemüse"),
+            SnapshotItem(id="i2", name="Cola", department="Getränke"),
+        ],
+        headers=[
+            SnapshotHeader(id="h1", department="Obst & Gemüse"),
+            SnapshotHeader(id="h2", department="Getränke"),
+        ],
+    )
+    # User deleted h1 ("Obst & Gemüse"), Tiefkühl was hidden so must stay
+    cl = Checklist(
+        id="cl1",
+        name="Einkauf",
+        items=[
+            CheckItem(id="i1", name="Äpfel", state="incomplete", pos=10),
+            CheckItem(id="h2", name="--- Getränke", state="incomplete", pos=20),
+            CheckItem(id="i2", name="Cola", state="incomplete", pos=30),
+        ],
+    )
+    cache = ItemCache(market_overrides={"hit": {"äpfel": "Obst & Gemüse", "cola": "Getränke"}})
+    res = reconcile_market_from_headers(
+        market, [cl], {"cl1": snap}, cache, store.record_item_department
+    )
+    assert res.departments == ["Tiefkühl", "Getränke", "Sonstiges"]
+    assert res.deleted_departments == {"Obst & Gemüse"}
+    assert "äpfel" not in cache.market_overrides.get("hit", {})
+    assert cache.market_overrides["hit"]["cola"] == "Getränke"
+
+    # Deleting ALL departments guards against empty list -> keeps ["Sonstiges"]
+    market_small = Market(id="mini", name="Mini", departments=["Obst"])
+    snap_small = ChecklistSnapshot(
+        market_id="mini",
+        items=[SnapshotItem(id="i1", name="Äpfel", department="Obst")],
+        headers=[SnapshotHeader(id="h1", department="Obst")],
+    )
+    cl_small = Checklist(
+        id="cl1",
+        name="Einkauf",
+        items=[CheckItem(id="i1", name="Äpfel", state="incomplete", pos=10)],
+    )
+    res_small = reconcile_market_from_headers(
+        market_small, [cl_small], {"cl1": snap_small}, ItemCache(), store.record_item_department
+    )
+    assert res_small.departments == ["Sonstiges"]
+
+
+def test_reconcile_reorders_visible_departments_preserving_hidden_slots(tmp_path):
+    store = YamlStore(tmp_path)
+    market = Market(id="hit", name="HIT", departments=["A", "Hidden", "B", "C"])
+    snap = ChecklistSnapshot(
+        market_id="hit",
+        items=[],
+        headers=[
+            SnapshotHeader(id="hA", department="A"),
+            SnapshotHeader(id="hC", department="C"),
+        ],
+    )
+    cl = Checklist(
+        id="cl1",
+        name="Einkauf",
+        items=[
+            CheckItem(id="hC", name="--- C", state="incomplete", pos=10),
+            CheckItem(id="hA", name="--- A", state="incomplete", pos=20),
+        ],
+    )
+    res = reconcile_market_from_headers(
+        market, [cl], {"cl1": snap}, ItemCache(), store.record_item_department
+    )
+    assert res.departments == ["C", "Hidden", "B", "A"]
+    assert res.market_changed is True
+
+
+def test_reconcile_item_reassignment_rules(tmp_path):
+    store = YamlStore(tmp_path)
+    market = Market(
+        id="hit",
+        name="HIT",
+        departments=["Backwaren", "Obst & Gemüse", "Kühlregal", "Sonstiges"],
+    )
+    snap = ChecklistSnapshot(
+        market_id="hit",
+        items=[
+            SnapshotItem(id="i_brot", name="Brot", department="Backwaren"),
+            SnapshotItem(id="i_paprika", name="Paprika", department="Obst & Gemüse"),
+            SnapshotItem(id="i_birne", name="Birnen", department="Obst & Gemüse"),
+            SnapshotItem(id="i_mais", name="Mais", department="Kühlregal"),
+        ],
+        headers=[
+            SnapshotHeader(id="h_back", department="Backwaren"),
+            SnapshotHeader(id="h_og", department="Obst & Gemüse"),
+            SnapshotHeader(id="h_kuehl", department="Kühlregal"),
+        ],
+    )
+    # User:
+    # - deleted h_og ("Obst & Gemüse") -> i_paprika slides under pre-existing Backwaren (must NOT cache as Backwaren!)
+    # - added h_obst ("--- Obst") above i_birne (newly added header -> MUST cache Birnen as Obst!)
+    # - dragged i_mais from Kühlregal under Backwaren (existing item moved -> MUST cache Mais as Backwaren!)
+    # - appended brand-new i_new ("Cola") at bottom under Kühlregal (must NOT cache as Kühlregal!)
+    cl = Checklist(
+        id="cl1",
+        name="Einkauf",
+        items=[
+            CheckItem(id="h_back", name="--- Backwaren", state="incomplete", pos=10),
+            CheckItem(id="i_brot", name="Brot", state="incomplete", pos=20),
+            CheckItem(id="i_paprika", name="Paprika", state="incomplete", pos=25),
+            CheckItem(id="i_mais", name="Mais", state="incomplete", pos=28),
+            CheckItem(id="h_obst", name="--- Obst", state="incomplete", pos=30),
+            CheckItem(id="i_birne", name="Birnen", state="incomplete", pos=40),
+            CheckItem(id="h_kuehl", name="--- Kühlregal", state="incomplete", pos=50),
+            CheckItem(id="i_new", name="Cola", state="incomplete", pos=60),
+        ],
+    )
+    cache = ItemCache(
+        defaults={
+            "brot": "Backwaren",
+            "paprika": "Obst & Gemüse",
+            "birnen": "Obst & Gemüse",
+            "mais": "Kühlregal",
+        }
+    )
+    res = reconcile_market_from_headers(
+        market, [cl], {"cl1": snap}, cache, store.record_item_department
+    )
+    assert res.departments == ["Backwaren", "Obst", "Kühlregal", "Sonstiges"]
+    assert res.deleted_departments == {"Obst & Gemüse"}
+    assert res.newly_added_departments == {"Obst"}
+    # Paprika slid under pre-existing Backwaren after deletion -> NOT cached as Backwaren
+    assert "paprika" not in cache.market_overrides.get("hit", {})
+    # Birnen sits under newly added Obst -> cached as Obst
+    assert cache.market_overrides["hit"]["birnen"] == "Obst"
+    # Mais explicitly dragged from Kühlregal to Backwaren -> cached as Backwaren
+    assert cache.market_overrides["hit"]["mais"] == "Backwaren"
+    # Brand-new Cola appended at bottom -> NOT cached at all
+    assert "cola" not in cache.defaults
+    assert "cola" not in cache.market_overrides.get("hit", {})
