@@ -37,7 +37,12 @@ class MarketsResponse(BaseModel):
 
 class CardsResponse(BaseModel):
     default_card_id: str
+    last_selected_card_id: str | None = None
     cards: list[CardSummary]
+
+
+class SelectCardRequest(BaseModel):
+    card_id: str
 
 
 class SortRequest(BaseModel):
@@ -200,11 +205,30 @@ def create_app(
                 detail=str(exc),
             ) from exc
 
-        return CardsResponse(default_card_id=default_card_id, cards=cards)
+        return CardsResponse(
+            default_card_id=default_card_id,
+            last_selected_card_id=store.get_last_selected_card_id(),
+            cards=cards,
+        )
+
+    @api_router.put("/cards/selected")
+    async def select_card(payload: SelectCardRequest) -> dict[str, str]:
+        card_id = payload.card_id.strip()
+        if not card_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="card_id darf nicht leer sein.",
+            )
+        store.set_last_selected_card_id(card_id)
+        return {"card_id": card_id}
 
     @api_router.post("/sort", response_model=SortResult)
     async def sort_card(payload: SortRequest) -> SortResult:
-        card_id = (payload.card_id or "").strip() or resolved_settings.trello_default_card_id.strip()
+        card_id = (
+            (payload.card_id or "").strip()
+            or (store.get_last_selected_card_id() or "")
+            or resolved_settings.trello_default_card_id.strip()
+        )
         if not card_id:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -213,7 +237,7 @@ def create_app(
 
         async with app.state.sort_lock:
             try:
-                return await app.state.sort_service.sort_card(payload.market_id, card_id)
+                result = await app.state.sort_service.sort_card(payload.market_id, card_id)
             except MarketNotFoundError as exc:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
@@ -229,6 +253,8 @@ def create_app(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                     detail=str(exc),
                 ) from exc
+            store.set_last_selected_card_id(card_id)
+            return result
 
     app.include_router(api_router)
     return app

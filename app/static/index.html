@@ -364,7 +364,6 @@
   <script>
     (() => {
       const TOKEN_KEY = "einkaufszettel_auth_token";
-      const LAST_CARD_KEY = "einkaufszettel_last_card_id";
       let markets = [];
       let isSorting = false;
       let activeMarketId = null;
@@ -399,23 +398,15 @@
         }
       }
 
-      function readLastCardId() {
+      async function persistSelectedCard(cardId) {
+        if (!cardId) return;
         try {
-          return window.localStorage.getItem(LAST_CARD_KEY) || "";
+          await apiFetch("/api/cards/selected", {
+            method: "PUT",
+            body: JSON.stringify({ card_id: cardId }),
+          });
         } catch {
-          return "";
-        }
-      }
-
-      function saveLastCardId(cardId) {
-        try {
-          if (cardId) {
-            window.localStorage.setItem(LAST_CARD_KEY, cardId);
-          } else {
-            window.localStorage.removeItem(LAST_CARD_KEY);
-          }
-        } catch {
-          // Ignore storage failures in restricted browsing modes.
+          // Non-fatal: selection will also be persisted on next sort.
         }
       }
 
@@ -552,7 +543,7 @@
       }
 
       async function loadCards() {
-        const previous = cardSelect.value || readLastCardId();
+        const previous = cardSelect.value;
         try {
           const response = await apiFetch("/api/cards");
           if (!response.ok) {
@@ -561,6 +552,7 @@
           const data = await response.json();
           const cards = Array.isArray(data.cards) ? data.cards : [];
           const defaultCardId = data.default_card_id || "";
+          const preferredCardId = data.last_selected_card_id || previous || "";
 
           cardSelect.textContent = "";
           if (cards.length === 0) {
@@ -571,23 +563,21 @@
             return;
           }
 
-          let matchedPrevious = "";
+          let matchedPreferred = "";
           let matchedDefault = "";
           for (const card of cards) {
             const opt = document.createElement("option");
             opt.value = card.id;
             opt.textContent = card.is_default ? `${card.name} (Standard)` : card.name;
             cardSelect.appendChild(opt);
-            if (previous && card.id === previous) {
-              matchedPrevious = card.id;
+            if (preferredCardId && card.id === preferredCardId) {
+              matchedPreferred = card.id;
             }
             if (!matchedDefault && (card.is_default || card.id === defaultCardId)) {
               matchedDefault = card.id;
             }
           }
-          const chosen = matchedPrevious || matchedDefault || cards[0].id;
-          cardSelect.value = chosen;
-          saveLastCardId(chosen);
+          cardSelect.value = matchedPreferred || matchedDefault || cards[0].id;
         } catch (err) {
           cardSelect.textContent = "";
           const opt = document.createElement("option");
@@ -629,7 +619,6 @@
         const payload = { market_id: market.id };
         if (cardSelect.value) {
           payload.card_id = cardSelect.value;
-          saveLastCardId(cardSelect.value);
         }
 
         try {
@@ -738,7 +727,7 @@
         }
       }
 
-      cardSelect.addEventListener("change", () => saveLastCardId(cardSelect.value));
+      cardSelect.addEventListener("change", () => persistSelectedCard(cardSelect.value));
       refreshCardsBtn.addEventListener("click", () => loadCards());
       showAddFormBtn.addEventListener("click", () => toggleAddForm(true));
       addMarketCancelBtn.addEventListener("click", () => toggleAddForm(false));

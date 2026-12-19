@@ -64,6 +64,7 @@ class YamlStore:
         self.markets_path = self.data_dir / "markets.yaml"
         self.item_cache_path = self.data_dir / "item_cache.yaml"
         self.snapshots_path = self.data_dir / "snapshots.yaml"
+        self.state_path = self.data_dir / "state.yaml"
 
     def _save_markets(self, markets: list[Market]) -> None:
         _write_yaml_atomic(
@@ -214,3 +215,17 @@ class YamlStore:
             return
         del data[key]
         _write_yaml_atomic(self.snapshots_path, data)
+
+    def get_last_selected_card_id(self) -> str | None:
+        data = _read_yaml(self.state_path)
+        raw = data.get("last_selected_card_id")
+        if not isinstance(raw, str):
+            return None
+        cleaned = raw.strip()
+        return cleaned or None
+
+    def set_last_selected_card_id(self, card_id: str | None) -> None:
+        data = _read_yaml(self.state_path)
+        cleaned = card_id.strip() if isinstance(card_id, str) else ""
+        data["last_selected_card_id"] = cleaned or None
+        _write_yaml_atomic(self.state_path, data)

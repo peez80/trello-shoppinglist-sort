@@ -163,3 +163,18 @@ def test_delete_snapshot_removes_existing_and_noop_when_absent(tmp_path):
     # No-op when key is absent
     store.delete_snapshot("card1", "cl1")
     assert store.get_snapshot("card1", "cl2") == snap2
+
+
+def test_last_selected_card_id_roundtrip_and_null_state(tmp_path):
+    store = YamlStore(tmp_path)
+    assert store.get_last_selected_card_id() is None
+
+    store.set_last_selected_card_id("other_c")
+    assert store.state_path.exists()
+    assert store.get_last_selected_card_id() == "other_c"
+
+    store.set_last_selected_card_id("   ")
+    assert store.get_last_selected_card_id() is None
+
+    store.state_path.write_text("last_selected_card_id:\n", encoding="utf-8")
+    assert store.get_last_selected_card_id() is None

@@ -146,6 +146,7 @@ def test_cards_fallback_and_missing_default_card(tmp_path):
     assert res.status_code == 200
     assert res.json() == {
         "default_card_id": "default_c",
+        "last_selected_card_id": None,
         "cards": [{"id": "default_c", "name": "Standardkarte", "is_default": True}],
     }
 
@@ -156,7 +157,11 @@ def test_cards_fallback_and_missing_default_card(tmp_path):
         agy_client=StubAgy(),
     )
     client_no_default = TestClient(app_no_default)
-    assert client_no_default.get("/api/cards").json() == {"default_card_id": "", "cards": []}
+    assert client_no_default.get("/api/cards").json() == {
+        "default_card_id": "",
+        "last_selected_card_id": None,
+        "cards": [],
+    }
     assert client_no_default.post("/api/markets", json={"name": "Rewe"}).status_code == 201
     assert client_no_default.post("/api/sort", json={"market_id": "rewe"}).status_code == 400
 
@@ -264,3 +269,29 @@ def test_lifespan_closes_only_owned_trello_client(tmp_path, monkeypatch):
     with TestClient(app_owned) as client:
         assert client.get("/health").status_code == 200
     owned.aclose.assert_awaited_once()
+
+
+def test_last_selected_card_persisted_on_backend_across_clients(tmp_path):
+    app = create_app(_make_settings(tmp_path), trello_client=StubTrello(), agy_client=StubAgy())
+    client_browser_a = TestClient(app)
+    client_browser_b = TestClient(app)
+
+    assert client_browser_a.post("/api/markets", json={"name": "Rewe"}).status_code == 201
+    assert client_browser_a.get("/api/cards").json()["last_selected_card_id"] is None
+
+    # Browser A selects other_c -> Browser B immediately sees it from backend
+    assert client_browser_a.put("/api/cards/selected", json={"card_id": "   "}).status_code == 400
+    sel = client_browser_a.put("/api/cards/selected", json={"card_id": "other_c"})
+    assert sel.status_code == 200
+    assert sel.json() == {"card_id": "other_c"}
+    assert client_browser_b.get("/api/cards").json()["last_selected_card_id"] == "other_c"
+
+    # Sorting without explicit card_id uses backend's last_selected_card_id
+    sort_res = client_browser_b.post("/api/sort", json={"market_id": "rewe"})
+    assert sort_res.status_code == 200
+    assert sort_res.json()["card_id"] == "other_c"
+
+    # Sorting with explicit card_id updates backend's last_selected_card_id
+    sort_res2 = client_browser_b.post("/api/sort", json={"market_id": "rewe", "card_id": "default_c"})
+    assert sort_res2.status_code == 200
+    assert client_browser_a.get("/api/cards").json()["last_selected_card_id"] == "default_c"
