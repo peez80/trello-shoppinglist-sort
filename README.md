@@ -6,7 +6,7 @@ Schlanke Web-App (FastAPI + mobile Web-UI ohne CDN-Abhängigkeiten), um Trello-C
 
 - Docker & Docker Compose
 - Trello-Konto mit API Key und Token
-- Optional für KI-Klassifizierung & Routenlernen: installiertes und authentifiziertes `agy`-CLI auf dem Host
+- Authentifizierte `agy`-OAuth-Tokendatei auf dem Host (Standard: `~/.gemini/antigravity-cli/antigravity-oauth-token`); die `agy`-CLI selbst wird direkt im Docker-Image installiert
 
 ## 1. `.env` konfigurieren
 
@@ -24,7 +24,7 @@ Wichtige Variablen in `.env`:
 - `TRELLO_BOARD_ID` *(optional)*: Wenn gesetzt, bietet das Dropdown in der Web-UI alle offenen Karten des Boards zur Auswahl an; andernfalls wird nur `TRELLO_DEFAULT_CARD_ID` angezeigt.
 - `APP_AUTH_TOKEN` *(optional)*: Schützt alle `/api/*`-Endpunkte per `Authorization: Bearer <token>` oder `X-Auth-Token: <token>`.
 - `ENABLE_AI_LEARNING` *(Standard: `true`)*: Lernt aus manuellen Umsortierungen in Trello die Abteilungsreihenfolge pro Markt.
-- `AGY_HOST_BIN` / `AGY_AUTH_TOKEN_FILE`: Pfade auf dem Host zum `agy`-Binary und zur OAuth-Tokendatei, die schreibgeschützt bzw. les-/schreibbar in den Container gemountet werden.
+- `AGY_AUTH_TOKEN_FILE`: Pfad auf dem Host zur `agy`-OAuth-Tokendatei (`antigravity-oauth-token`), die isoliert in den Container gemountet wird (lokale Host-Sessions bleiben sauber). Die `agy`-CLI wird direkt beim Docker-Build installiert.
 
 > `.env` niemals committen.
 

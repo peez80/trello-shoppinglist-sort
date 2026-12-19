@@ -8,7 +8,6 @@ services:
       - "${APP_PORT:-8000}:8000"
     volumes:
       - ./data:/data
-      - ${AGY_HOST_BIN:-/usr/local/bin/agy}:/usr/local/bin/agy:ro
       - ${AGY_AUTH_TOKEN_FILE:-${HOME}/.gemini/antigravity-cli/antigravity-oauth-token}:/root/.gemini/antigravity-cli/antigravity-oauth-token:rw
       # Optional: if agy on a given host uses Gemini CLI OAuth credential files, mount only those specific files:
       # - ${HOME}/.gemini/oauth_creds.json:/root/.gemini/oauth_creds.json:rw
