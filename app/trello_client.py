@@ -179,14 +179,60 @@ class TrelloClient:
             checklists.append(checklist)
         return checklists
 
+    async def create_check_item(
+        self,
+        checklist_id: str,
+        name: str,
+        pos: float | str = "bottom",
+    ) -> CheckItem:
+        """Create a new check item on a Trello checklist."""
+        payload = await self._request_json(
+            "POST",
+            f"checklists/{quote(checklist_id, safe='')}/checkItems",
+            params={"name": name, "pos": pos},
+        )
+        if not isinstance(payload, dict):
+            raise TrelloError("Trello API returned unexpected payload for created check item.")
+        try:
+            return CheckItem.model_validate(
+                {
+                    "id": payload["id"],
+                    "name": payload["name"],
+                    "state": payload.get("state", "incomplete"),
+                    "pos": payload["pos"],
+                }
+            )
+        except (KeyError, TypeError, ValidationError) as exc:
+            raise TrelloError(
+                f"Trello API returned malformed created check item: {self._sanitize(str(exc))}"
+            ) from exc
+
+    async def delete_check_item(
+        self,
+        checklist_id: str,
+        check_item_id: str,
+    ) -> None:
+        """Delete a check item from a Trello checklist."""
+        await self._request_json(
+            "DELETE",
+            (
+                f"checklists/{quote(checklist_id, safe='')}"
+                f"/checkItems/{quote(check_item_id, safe='')}"
+            ),
+        )
+
     async def update_check_item_pos(
         self,
         card_id: str,
         checklist_id: str,
         check_item_id: str,
         pos: float,
+        name: str | None = None,
     ) -> None:
-        """Update the position of a checklist item on a Trello card."""
+        """Update the position (and optionally name) of a checklist item on a Trello card."""
+        params: dict[str, Any] = {"pos": pos}
+        if name is not None:
+            params["name"] = name
         await self._request_json(
             "PUT",
             (
@@ -194,5 +240,5 @@ class TrelloClient:
                 f"/checklist/{quote(checklist_id, safe='')}"
                 f"/checkItem/{quote(check_item_id, safe='')}"
             ),
-            params={"pos": pos},
+            params=params,
         )

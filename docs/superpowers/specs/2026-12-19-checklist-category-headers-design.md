@@ -45,7 +45,7 @@ Die KI (`agy`) interpretiert die gesamte Checkliste inkl. Überschriften und bes
 
 ### 3.1 Erkennung & Format von Überschriften
 - **Erkennung (Eingabe):** Ein Checklisten-Eintrag gilt als Kategorie-Überschrift, wenn sein getrimmter Name dem Muster `^---\s*(.+?)\s*$` entspricht (nicht-leerer Kategoriename nach `---`). Dadurch werden auch Eingaben wie `---Obst` oder `---  Obst ` tolerant erkannt. Ein alleinstehendes `---` ohne Text wird *nicht* als Überschrift behandelt.
-- **Kanonisches Format (Ausgabe):** Vom System angelegte (oder normalisierte) Überschriften haben das Format `--- <Kategorie>` und bleiben im Status `incomplete`.
+- **Kanonisches Format (Ausgabe):** Vom System angelegte (oder normalisierte) Überschriften haben das Format `--- <Kategorie> ------------` und bleiben im Status `incomplete`. Beim Einlesen werden optionale abschließende Striche (`--- <Kategorie> ---` / `--- <Kategorie> ------------`) automatisch entfernt, sodass sowohl eigene Kurz-Eingaben (`--- Obst`) als auch formatierte Überschriften erkannt werden.
 - **Groß-/Kleinschreibung:** Der Abgleich eines geparsten Überschriftennamens gegen `market.departments` erfolgt case-insensitiv, um Duplikate wie „Obst“ und „obst“ zu vermeiden (die bestehende Schreibweise im Markt bleibt maßgeblich, außer bei einer expliziten Umbenennung derselben Header-ID).
 - **Doppelte Überschriften:** Existieren auf derselben Checkliste versehentlich zwei Überschriften für dieselbe Kategorie, wird die erste (nach `pos`) behalten, Artikel unter beiden derselben Kategorie zugerechnet und die doppelte Überschrift beim Sync entfernt.
 

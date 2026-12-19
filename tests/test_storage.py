@@ -4,6 +4,7 @@ from app.models import (
     DEFAULT_DEPARTMENTS,
     MarketExistsError,
     MarketNotFoundError,
+    SnapshotHeader,
     SnapshotItem,
 )
 from app.storage import YamlStore, slugify_market_id
@@ -178,3 +179,30 @@ def test_last_selected_card_id_roundtrip_and_null_state(tmp_path):
 
     store.state_path.write_text("last_selected_card_id:\n", encoding="utf-8")
     assert store.get_last_selected_card_id() is None
+
+
+def test_snapshot_headers_roundtrip_and_legacy_backward_compat(tmp_path):
+    store = YamlStore(tmp_path)
+    # Legacy YAML without 'headers' key loads with empty headers list
+    store.snapshots_path.write_text(
+        "c1:cl1:\n"
+        "  market_id: rewe\n"
+        "  items:\n"
+        "  - id: i1\n"
+        "    name: Milch\n"
+        "    department: Kühlregal\n",
+        encoding="utf-8",
+    )
+    legacy = store.get_snapshot("c1", "cl1")
+    assert legacy is not None
+    assert legacy.headers == []
+
+    # Roundtrip with SnapshotHeader entries
+    snap = ChecklistSnapshot(
+        market_id="rewe",
+        items=[SnapshotItem(id="i1", name="Milch", department="Kühlregal")],
+        headers=[SnapshotHeader(id="h1", department="Kühlregal")],
+    )
+    store.save_snapshot("c1", "cl1", snap)
+    loaded = store.get_snapshot("c1", "cl1")
+    assert loaded == snap

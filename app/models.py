@@ -77,9 +77,15 @@ class SnapshotItem(BaseModel):
     department: str
 
 
+class SnapshotHeader(BaseModel):
+    id: str
+    department: str
+
+
 class ChecklistSnapshot(BaseModel):
     market_id: str
     items: list[SnapshotItem]
+    headers: list[SnapshotHeader] = Field(default_factory=list)
 
 
 class MovedItemEvent(BaseModel):

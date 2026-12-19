@@ -1,6 +1,6 @@
 import httpx
 import pytest
-from app.models import TrelloError
+from app.models import CheckItem, TrelloError
 from app.trello_client import TrelloClient
 
 
@@ -111,3 +111,69 @@ async def test_get_card_summary_and_secret_redaction_on_errors():
     assert secret_key not in str(exc_conn.value)
     assert secret_token not in str(exc_conn.value)
     await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_create_check_item_sends_post_and_parses_check_item():
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["method"] = request.method
+        captured["path"] = request.url.path
+        captured["name"] = request.url.params["name"]
+        captured["pos"] = request.url.params["pos"]
+        return httpx.Response(
+            200,
+            json={"id": "h1", "name": "--- Obst", "state": "incomplete", "pos": 16384.0},
+        )
+
+    client = TrelloClient("k", "t", transport=httpx.MockTransport(handler))
+    item = await client.create_check_item("cl1", "--- Obst", pos=16384.0)
+    await client.aclose()
+    assert captured == {
+        "method": "POST",
+        "path": "/1/checklists/cl1/checkItems",
+        "name": "--- Obst",
+        "pos": "16384.0",
+    }
+    assert item == CheckItem(id="h1", name="--- Obst", state="incomplete", pos=16384.0)
+
+
+@pytest.mark.asyncio
+async def test_delete_check_item_sends_delete_request():
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["method"] = request.method
+        captured["path"] = request.url.path
+        return httpx.Response(200, json={"limits": {}})
+
+    client = TrelloClient("k", "t", transport=httpx.MockTransport(handler))
+    await client.delete_check_item("cl1", "h1")
+    await client.aclose()
+    assert captured == {
+        "method": "DELETE",
+        "path": "/1/checklists/cl1/checkItems/h1",
+    }
+
+
+@pytest.mark.asyncio
+async def test_update_check_item_pos_includes_optional_name():
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["method"] = request.method
+        captured["path"] = request.url.path
+        captured["pos"] = request.url.params["pos"]
+        captured["name"] = request.url.params.get("name")
+        return httpx.Response(200, json={"id": "h1", "pos": 32768})
+
+    client = TrelloClient("k", "t", transport=httpx.MockTransport(handler))
+    await client.update_check_item_pos("card1", "cl1", "h1", 32768.0, name="--- Obst")
+    await client.aclose()
+    assert captured == {
+        "method": "PUT",
+        "path": "/1/cards/card1/checklist/cl1/checkItem/h1",
+        "pos": "32768.0",
+        "name": "--- Obst",
+    }
