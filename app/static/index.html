@@ -364,6 +364,7 @@
   <script>
     (() => {
       const TOKEN_KEY = "einkaufszettel_auth_token";
+      let inMemoryToken = "";
       let markets = [];
       let isSorting = false;
       let activeMarketId = null;
@@ -378,7 +379,26 @@
       const addMarketSubmitBtn = document.getElementById("add-market-submit");
       const addMarketCancelBtn = document.getElementById("add-market-cancel");
 
+      function readTokenFromHash() {
+        const rawHash = window.location.hash ? window.location.hash.slice(1) : "";
+        if (!rawHash) return "";
+        for (const part of rawHash.split("&")) {
+          if (part.startsWith("token=")) {
+            const rawValue = part.slice("token=".length);
+            try {
+              return decodeURIComponent(rawValue).trim();
+            } catch {
+              return rawValue.trim();
+            }
+          }
+        }
+        return "";
+      }
+
       function readToken() {
+        const hashToken = readTokenFromHash();
+        if (hashToken) return hashToken;
+        if (inMemoryToken) return inMemoryToken;
         try {
           return window.localStorage.getItem(TOKEN_KEY) || "";
         } catch {
@@ -387,6 +407,7 @@
       }
 
       function saveToken(token) {
+        inMemoryToken = token || "";
         try {
           if (token) {
             window.localStorage.setItem(TOKEN_KEY, token);
@@ -410,7 +431,12 @@
         }
       }
 
-      function captureTokenFromQuery() {
+      function captureTokenFromUrl() {
+        const hashToken = readTokenFromHash();
+        if (hashToken) {
+          saveToken(hashToken);
+          return;
+        }
         const params = new URLSearchParams(window.location.search);
         const token = params.get("token");
         if (token !== null && token.trim() !== "") {
@@ -733,7 +759,8 @@
       addMarketCancelBtn.addEventListener("click", () => toggleAddForm(false));
       addMarketForm.addEventListener("submit", handleAddMarket);
 
-      captureTokenFromQuery();
+      window.addEventListener("hashchange", captureTokenFromUrl);
+      captureTokenFromUrl();
       (async () => {
         // Sequential load so a 401 only triggers a single token prompt.
         await loadMarkets();

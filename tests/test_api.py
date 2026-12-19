@@ -73,6 +73,7 @@ def test_mobile_ui_and_market_crud_and_sort(tmp_path):
     html = client.get("/")
     assert html.status_code == 200
     assert "Einkaufszettel sortieren" in html.text
+    assert "readTokenFromHash" in html.text
 
     # Add market
     r = client.post("/api/markets", json={"name": "Rewe"})

@@ -47,7 +47,7 @@ docker compose up -d --build
 
 The mobile Web UI is then available on your LAN at `http://<host-ip>:8000/` (port configurable via `APP_PORT`).
 
-- If `APP_AUTH_TOKEN` is set, open `http://<host-ip>:8000/?token=<APP_AUTH_TOKEN>` once—the token is saved in the browser and automatically stripped from the address bar (or prompted on a `401`).
+- If `APP_AUTH_TOKEN` is set, you can use direct links like `http://<host-ip>:8000/#token=<APP_AUTH_TOKEN>`—the hash token authorizes requests automatically without prompting (and is never sent in server logs). `?token=<APP_AUTH_TOKEN>` and the `401` prompt also continue to work.
 - On a smartphone, use *Add to Home Screen* to save the page as an app icon.
 
 ## 3. Run Tests
