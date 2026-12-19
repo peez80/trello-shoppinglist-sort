@@ -39,7 +39,14 @@ class StubTrello:
             )
         ]
 
-    async def update_check_item_pos(self, card_id, checklist_id, check_item_id, pos):
+    async def create_check_item(self, checklist_id, name, pos="bottom"):
+        numeric_pos = float(pos) if isinstance(pos, (int, float)) else 99999.0
+        return CheckItem(id=f"hdr-{name}", name=name, state="incomplete", pos=numeric_pos)
+
+    async def delete_check_item(self, checklist_id, check_item_id):
+        pass
+
+    async def update_check_item_pos(self, card_id, checklist_id, check_item_id, pos, name=None):
         pass
 
     async def aclose(self):

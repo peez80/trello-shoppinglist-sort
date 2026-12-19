@@ -235,6 +235,7 @@ def reconcile_market_from_headers(
         departments = ["Sonstiges"]
 
     # Step 4: Detect reordered headers (same-market snapshots only)
+    reordered_depts: set[str] = set()
     for cl in checklists:
         snapshot = snapshots_by_cl.get(cl.id)
         if snapshot is None or snapshot.market_id != market.id:
@@ -255,6 +256,10 @@ def reconcile_market_from_headers(
             slots = sorted(departments.index(dept) for dept in observed_order)
             current_rel = [departments[slot] for slot in slots]
             if current_rel != observed_order:
+                for cur_d, obs_d in zip(current_rel, observed_order):
+                    if cur_d != obs_d:
+                        reordered_depts.add(cur_d)
+                        reordered_depts.add(obs_d)
                 for slot, dept in zip(slots, observed_order):
                     departments[slot] = dept
 
@@ -282,7 +287,10 @@ def reconcile_market_from_headers(
             if resolved_sec == effective_prev:
                 continue
 
-            if snap_item.department in deleted and resolved_sec not in newly_added:
+            if (
+                snap_item.department in deleted
+                or effective_prev in reordered_depts
+            ) and resolved_sec not in newly_added:
                 continue
 
             record_item_department(

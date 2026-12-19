@@ -3,7 +3,10 @@ from app.models import (
     AgyError,
     CheckItem,
     Checklist,
+    ChecklistSnapshot,
     SafetyValidationError,
+    SnapshotHeader,
+    SnapshotItem,
     TrelloError,
 )
 from app.sorter import SortService
@@ -11,22 +14,89 @@ from app.storage import YamlStore
 
 
 class FakeTrello:
-    def __init__(self, checklists, fail_on_update_call=None):
+    def __init__(
+        self,
+        checklists,
+        fail_on_update_call=None,
+        fail_on_create_call=None,
+        fail_on_delete_call=None,
+    ):
         self.checklists = checklists
         self.fail_on_update_call = fail_on_update_call
+        self.fail_on_create_call = fail_on_create_call
+        self.fail_on_delete_call = fail_on_delete_call
         self._update_attempts = 0
+        self._create_attempts = 0
+        self._delete_attempts = 0
+        self._next_created_id = 1
         self.updates = []
+        self.created = []
+        self.deleted = []
+
+    def _find_checklist(self, checklist_id):
+        for cl in self.checklists:
+            if cl.id == checklist_id:
+                return cl
+        raise AssertionError(f"Unknown checklist {checklist_id}")
 
     async def get_card_checklists(self, card_id):
-        return self.checklists
+        return [
+            Checklist(
+                id=cl.id,
+                name=cl.name,
+                items=sorted(
+                    [item.model_copy() for item in cl.items],
+                    key=lambda item: item.pos,
+                ),
+            )
+            for cl in self.checklists
+        ]
 
-    async def update_check_item_pos(self, card_id, checklist_id, check_item_id, pos):
+    async def create_check_item(self, checklist_id, name, pos="bottom"):
+        self._create_attempts += 1
+        if (
+            self.fail_on_create_call is not None
+            and self._create_attempts == self.fail_on_create_call
+        ):
+            raise TrelloError("simulated create failure")
+        cl = self._find_checklist(checklist_id)
+        item_id = f"hdr-{self._next_created_id}"
+        self._next_created_id += 1
+        if isinstance(pos, (int, float)):
+            numeric_pos = float(pos)
+        else:
+            max_pos = max((i.pos for i in cl.items), default=0.0)
+            numeric_pos = max_pos + 16384.0
+        item = CheckItem(id=item_id, name=name, state="incomplete", pos=numeric_pos)
+        cl.items.append(item)
+        self.created.append((checklist_id, item_id, name, numeric_pos))
+        return item
+
+    async def delete_check_item(self, checklist_id, check_item_id):
+        self._delete_attempts += 1
+        if (
+            self.fail_on_delete_call is not None
+            and self._delete_attempts == self.fail_on_delete_call
+        ):
+            raise TrelloError("simulated delete failure")
+        cl = self._find_checklist(checklist_id)
+        cl.items = [i for i in cl.items if i.id != check_item_id]
+        self.deleted.append((checklist_id, check_item_id))
+
+    async def update_check_item_pos(self, card_id, checklist_id, check_item_id, pos, name=None):
         self._update_attempts += 1
         if (
             self.fail_on_update_call is not None
             and self._update_attempts == self.fail_on_update_call
         ):
             raise TrelloError("simulated mid-loop failure")
+        cl = self._find_checklist(checklist_id)
+        for idx, item in enumerate(cl.items):
+            if item.id == check_item_id:
+                cl.items[idx] = item.model_copy(
+                    update={"pos": float(pos), **({"name": name} if name is not None else {})}
+                )
+                break
         self.updates.append((card_id, checklist_id, check_item_id, pos))
 
 
@@ -82,12 +152,18 @@ async def test_sorts_multiple_checklists_batches_unknowns_and_caches(tmp_path):
     assert set(agy.classify_calls[0][0]) == {"cola", "äpfel", "birnen"}
     assert res.newly_classified == 3
     assert len(res.checklists) == 2
-    assert len(trello.updates) == 4  # 2 swaps per checklist
+    assert res.total_items == 4
+    assert len(trello.created) == 4  # 2 active headers per checklist
 
-    # Second run uses cache -> 0 agy classification calls
+    # Second run uses cache -> 0 agy classification calls and 0 Trello mutations
     trello.updates.clear()
+    trello.created.clear()
+    trello.deleted.clear()
     await svc.sort_card("rewe", "card1")
     assert len(agy.classify_calls) == 1
+    assert trello.created == []
+    assert trello.deleted == []
+    assert trello.updates == []
 
 
 @pytest.mark.asyncio
@@ -100,49 +176,53 @@ async def test_learning_triggers_only_for_same_market_when_enabled_and_valid(tmp
         learned_order=["Obst & Gemüse", "Getränke", "Backwaren", "Sonstiges"],
     )
 
-    # Initial sort for Rewe creates snapshot
-    trello1 = FakeTrello(
-        [
+    # Seed legacy headerless snapshot for Rewe to test fallback AI learning
+    legacy_snap = ChecklistSnapshot(
+        market_id="rewe",
+        items=[
+            SnapshotItem(id="1", name="Äpfel", department="Obst & Gemüse"),
+            SnapshotItem(id="2", name="Brot", department="Backwaren"),
+            SnapshotItem(id="3", name="Cola", department="Getränke"),
+        ],
+        headers=[],
+    )
+    store.save_snapshot("card1", "cl1", legacy_snap)
+    cache = store.load_item_cache()
+    rewe = store.get_market("rewe")
+    store.record_item_department(cache, rewe, "äpfel", "Obst & Gemüse")
+    store.record_item_department(cache, rewe, "brot", "Backwaren")
+    store.record_item_department(cache, rewe, "cola", "Getränke")
+    store.save_item_cache(cache)
+
+    # User moves Cola between Äpfel and Brot; switching to Aldi must NOT trigger learning
+    def make_moved_cl():
+        return [
             Checklist(
                 id="cl1",
                 name="Einkauf",
                 items=[
                     CheckItem(id="1", name="Äpfel", state="incomplete", pos=100),
+                    CheckItem(id="3", name="Cola", state="incomplete", pos=150),
                     CheckItem(id="2", name="Brot", state="incomplete", pos=200),
-                    CheckItem(id="3", name="Cola", state="incomplete", pos=300),
                 ],
             )
         ]
-    )
-    svc = SortService(store, trello1, agy, enable_ai_learning=True)
-    await svc.sort_card("rewe", "card1")
 
-    # User moves Cola between Äpfel and Brot; switching to Aldi must NOT trigger learning
-    moved_cl = [
-        Checklist(
-            id="cl1",
-            name="Einkauf",
-            items=[
-                CheckItem(id="1", name="Äpfel", state="incomplete", pos=100),
-                CheckItem(id="3", name="Cola", state="incomplete", pos=150),
-                CheckItem(id="2", name="Brot", state="incomplete", pos=200),
-            ],
-        )
-    ]
-    svc_aldi = SortService(store, FakeTrello(moved_cl), agy, enable_ai_learning=True)
+    svc_aldi = SortService(store, FakeTrello(make_moved_cl()), agy, enable_ai_learning=True)
     res_aldi = await svc_aldi.sort_card("aldi", "card1")
     assert res_aldi.learning_applied is False
     assert len(agy.learn_calls) == 0
 
-    # Reset snapshot to Rewe and verify ENABLE_AI_LEARNING=false skips learning
-    await svc.sort_card("rewe", "card1")
-    svc_disabled = SortService(store, FakeTrello(moved_cl), agy, enable_ai_learning=False)
+    # Reset legacy headerless snapshot to Rewe and verify ENABLE_AI_LEARNING=false skips learning
+    store.save_snapshot("card1", "cl1", legacy_snap)
+    svc_disabled = SortService(store, FakeTrello(make_moved_cl()), agy, enable_ai_learning=False)
     res_disabled = await svc_disabled.sort_card("rewe", "card1")
     assert res_disabled.learning_applied is False
     assert len(agy.learn_calls) == 0
 
     # With ENABLE_AI_LEARNING=true and same market Rewe -> learns new order & persists
-    svc_learn = SortService(store, FakeTrello(moved_cl), agy, enable_ai_learning=True)
+    store.save_snapshot("card1", "cl1", legacy_snap)
+    svc_learn = SortService(store, FakeTrello(make_moved_cl()), agy, enable_ai_learning=True)
     res_learn = await svc_learn.sort_card("rewe", "card1")
     assert res_learn.learning_applied is True
     assert store.get_market("rewe").departments == ["Obst & Gemüse", "Getränke", "Backwaren", "Sonstiges"]
@@ -166,18 +246,19 @@ async def test_invalid_ai_learning_keeps_markets_yaml_and_agy_failure_makes_zero
         classify_map={"äpfel": "Obst & Gemüse", "brot": "Backwaren", "cola": "Getränke"},
         learned_order=["Obst & Gemüse", "Getränke", "Sonstiges"],
     )
-    cl_init = [
-        Checklist(
-            id="cl1",
-            name="Einkauf",
+    store.save_snapshot(
+        "card1",
+        "cl1",
+        ChecklistSnapshot(
+            market_id="rewe",
             items=[
-                CheckItem(id="1", name="Äpfel", state="incomplete", pos=100),
-                CheckItem(id="2", name="Brot", state="incomplete", pos=200),
-                CheckItem(id="3", name="Cola", state="incomplete", pos=300),
+                SnapshotItem(id="1", name="Äpfel", department="Obst & Gemüse"),
+                SnapshotItem(id="2", name="Brot", department="Backwaren"),
+                SnapshotItem(id="3", name="Cola", department="Getränke"),
             ],
-        )
-    ]
-    await SortService(store, FakeTrello(cl_init), agy_bad_learn, enable_ai_learning=True).sort_card("rewe", "card1")
+            headers=[],
+        ),
+    )
 
     cl_moved = [
         Checklist(
@@ -223,17 +304,16 @@ async def test_hallucinated_department_falls_back_to_sonstiges_without_polluting
     assert "Weltraum" in res.warnings[0]
     assert store.load_item_cache().defaults == {"cola": "Getränke"}
     assert store.load_item_cache().market_overrides == {}
-    # Cola (Getränke) moves before Geheimartikel (fallback Sonstiges)
-    assert trello.updates == [
-        ("card1", "cl1", "2", 100),
-        ("card1", "cl1", "1", 200),
-    ]
+    # Cola (Getränke) + its header move before Geheimartikel (fallback Sonstiges) + its header
+    final_names = [i.name for i in sorted(trello.checklists[0].items, key=lambda i: i.pos)]
+    assert final_names == ["--- Getränke", "Cola", "--- Sonstiges", "Geheimartikel"]
     snapshot = store.get_snapshot("card1", "cl1")
     assert snapshot is not None
     assert [(item.id, item.department) for item in snapshot.items] == [
         ("2", "Getränke"),
         ("1", "Sonstiges"),
     ]
+    assert [h.department for h in snapshot.headers] == ["Getränke", "Sonstiges"]
 
 
 @pytest.mark.asyncio
@@ -277,23 +357,25 @@ async def test_learning_and_cache_not_persisted_when_classify_fails(tmp_path):
     store.create_market(
         "Rewe", departments=["Obst & Gemüse", "Backwaren", "Getränke", "Sonstiges"]
     )
-    cl_init = [
-        Checklist(
-            id="cl1",
-            name="Einkauf",
+    store.save_snapshot(
+        "card1",
+        "cl1",
+        ChecklistSnapshot(
+            market_id="rewe",
             items=[
-                CheckItem(id="1", name="Äpfel", state="incomplete", pos=100),
-                CheckItem(id="2", name="Brot", state="incomplete", pos=200),
-                CheckItem(id="3", name="Cola", state="incomplete", pos=300),
+                SnapshotItem(id="1", name="Äpfel", department="Obst & Gemüse"),
+                SnapshotItem(id="2", name="Brot", department="Backwaren"),
+                SnapshotItem(id="3", name="Cola", department="Getränke"),
             ],
-        )
-    ]
-    agy_init = FakeAgy(
-        classify_map={"äpfel": "Obst & Gemüse", "brot": "Backwaren", "cola": "Getränke"}
+            headers=[],
+        ),
     )
-    await SortService(store, FakeTrello(cl_init), agy_init, enable_ai_learning=True).sort_card(
-        "rewe", "card1"
-    )
+    cache = store.load_item_cache()
+    rewe = store.get_market("rewe")
+    store.record_item_department(cache, rewe, "äpfel", "Obst & Gemüse")
+    store.record_item_department(cache, rewe, "brot", "Backwaren")
+    store.record_item_department(cache, rewe, "cola", "Getränke")
+    store.save_item_cache(cache)
 
     markets_before = store.markets_path.read_text(encoding="utf-8")
     cache_before = store.item_cache_path.read_text(encoding="utf-8")
@@ -336,23 +418,25 @@ async def test_safety_validation_failure_defers_learning_and_cache_writes(tmp_pa
     store.create_market(
         "Rewe", departments=["Obst & Gemüse", "Backwaren", "Getränke", "Sonstiges"]
     )
-    cl_init = [
-        Checklist(
-            id="cl1",
-            name="Einkauf",
+    store.save_snapshot(
+        "card1",
+        "cl1",
+        ChecklistSnapshot(
+            market_id="rewe",
             items=[
-                CheckItem(id="1", name="Äpfel", state="incomplete", pos=100),
-                CheckItem(id="2", name="Brot", state="incomplete", pos=200),
-                CheckItem(id="3", name="Cola", state="incomplete", pos=300),
+                SnapshotItem(id="1", name="Äpfel", department="Obst & Gemüse"),
+                SnapshotItem(id="2", name="Brot", department="Backwaren"),
+                SnapshotItem(id="3", name="Cola", department="Getränke"),
             ],
-        )
-    ]
-    agy_init = FakeAgy(
-        classify_map={"äpfel": "Obst & Gemüse", "brot": "Backwaren", "cola": "Getränke"}
+            headers=[],
+        ),
     )
-    await SortService(store, FakeTrello(cl_init), agy_init, enable_ai_learning=True).sort_card(
-        "rewe", "card1"
-    )
+    cache = store.load_item_cache()
+    rewe = store.get_market("rewe")
+    store.record_item_department(cache, rewe, "äpfel", "Obst & Gemüse")
+    store.record_item_department(cache, rewe, "brot", "Backwaren")
+    store.record_item_department(cache, rewe, "cola", "Getränke")
+    store.save_item_cache(cache)
 
     markets_before = store.markets_path.read_text(encoding="utf-8")
     cache_before = store.item_cache_path.read_text(encoding="utf-8")
@@ -438,14 +522,256 @@ async def test_mid_put_trello_error_invalidates_modified_checklist_snapshots(tmp
     assert store.get_snapshot("card1", "cl2") is not None
     assert snap_cl3_before is not None
 
-    # cl1 gets 2 successful PUTs (calls 1-2); cl2 gets 1 successful PUT (call 3) then fails on call 4; cl3 gets 0 PUTs
-    trello_fail = FakeTrello(make_unsorted_checklists(), fail_on_update_call=4)
+    # cl1 gets creates + PUTs; fail during cl2's 1st PUT so cl1 and cl2 are invalidated, cl3 untouched
+    trello_fail = FakeTrello(make_unsorted_checklists(), fail_on_update_call=5)
     svc = SortService(store, trello_fail, agy, enable_ai_learning=False)
 
     with pytest.raises(TrelloError):
         await svc.sort_card("rewe", "card1")
 
-    assert len(trello_fail.updates) == 3
     assert store.get_snapshot("card1", "cl1") is None
     assert store.get_snapshot("card1", "cl2") is None
     assert store.get_snapshot("card1", "cl3") == snap_cl3_before
+
+
+@pytest.mark.asyncio
+async def test_sort_creates_active_headers_and_second_sort_reuses_ids(tmp_path):
+    store = YamlStore(tmp_path)
+    store.create_market("Rewe", departments=["Obst & Gemüse", "Tiefkühl", "Getränke", "Sonstiges"])
+    trello = FakeTrello(
+        [
+            Checklist(
+                id="cl1",
+                name="Einkauf",
+                items=[
+                    CheckItem(id="i1", name="Cola", state="incomplete", pos=100),
+                    CheckItem(id="i2", name="Äpfel", state="complete", pos=200),
+                ],
+            )
+        ]
+    )
+    agy = FakeAgy(classify_map={"cola": "Getränke", "äpfel": "Obst & Gemüse"})
+    svc = SortService(store, trello, agy, enable_ai_learning=True)
+
+    res1 = await svc.sort_card("rewe", "card1")
+    assert res1.total_items == 2
+    ordered1 = sorted(trello.checklists[0].items, key=lambda i: i.pos)
+    assert [i.name for i in ordered1] == [
+        "--- Obst & Gemüse",
+        "Äpfel",
+        "--- Getränke",
+        "Cola",
+    ]
+    assert ordered1[1].state == "complete"
+    header_ids_first = [ordered1[0].id, ordered1[2].id]
+
+    trello.created.clear()
+    trello.deleted.clear()
+    trello.updates.clear()
+    res2 = await svc.sort_card("rewe", "card1")
+    assert res2.total_items == 2
+    assert trello.created == []
+    assert trello.deleted == []
+    assert trello.updates == []
+    ordered2 = sorted(trello.checklists[0].items, key=lambda i: i.pos)
+    assert [ordered2[0].id, ordered2[2].id] == header_ids_first
+
+
+@pytest.mark.asyncio
+async def test_split_category_in_trello_creates_new_departments_and_reclassifies(tmp_path):
+    store = YamlStore(tmp_path)
+    store.create_market("HIT", departments=["Obst & Gemüse", "Getränke", "Sonstiges"])
+    trello = FakeTrello(
+        [
+            Checklist(
+                id="cl1",
+                name="Einkauf",
+                items=[
+                    CheckItem(id="i1", name="Birnen", state="incomplete", pos=100),
+                    CheckItem(id="i2", name="Paprika", state="incomplete", pos=200),
+                    CheckItem(id="i3", name="Cola", state="incomplete", pos=300),
+                ],
+            )
+        ]
+    )
+    agy = FakeAgy(
+        classify_map={
+            "birnen": "Obst & Gemüse",
+            "paprika": "Obst & Gemüse",
+            "cola": "Getränke",
+        }
+    )
+    svc = SortService(store, trello, agy, enable_ai_learning=True)
+    await svc.sort_card("hit", "card1")
+
+    # User deletes "--- Obst & Gemüse", adds "--- Obst" above Birnen and "--- Gemüse"
+    cl = trello.checklists[0]
+    cl.items = [i for i in cl.items if i.name != "--- Obst & Gemüse"]
+    cl.items.insert(0, CheckItem(id="u_obst", name="--- Obst", state="incomplete", pos=1000))
+    cl.items.insert(2, CheckItem(id="u_gem", name="--- Gemüse", state="incomplete", pos=25000))
+    # Ensure Birnen sits under --- Obst (pos 1000) and Paprika under --- Gemüse (pos 25000)
+    for idx, item in enumerate(cl.items):
+        if item.id == "i1":
+            cl.items[idx] = item.model_copy(update={"pos": 5000.0})
+        elif item.id == "i2":
+            cl.items[idx] = item.model_copy(update={"pos": 30000.0})
+
+    agy2 = FakeAgy(classify_map={"paprika": "Gemüse", "birnen": "Obst"})
+    res2 = await SortService(store, trello, agy2, enable_ai_learning=True).sort_card("hit", "card1")
+    assert res2.learning_applied is True
+    assert store.get_market("hit").departments == ["Obst", "Gemüse", "Getränke", "Sonstiges"]
+    ordered = [i.name for i in sorted(trello.checklists[0].items, key=lambda i: i.pos)]
+    assert ordered == ["--- Obst", "Birnen", "--- Gemüse", "Paprika", "--- Getränke", "Cola"]
+    assert store.load_item_cache().market_overrides["hit"]["birnen"] == "Obst"
+    assert store.load_item_cache().market_overrides["hit"]["paprika"] == "Gemüse"
+
+
+@pytest.mark.asyncio
+async def test_moving_header_reorders_market_without_ai_call(tmp_path):
+    store = YamlStore(tmp_path)
+    store.create_market("HIT", departments=["Obst & Gemüse", "Getränke", "Sonstiges"])
+    trello = FakeTrello(
+        [
+            Checklist(
+                id="cl1",
+                name="Einkauf",
+                items=[
+                    CheckItem(id="i1", name="Äpfel", state="incomplete", pos=100),
+                    CheckItem(id="i2", name="Cola", state="incomplete", pos=200),
+                ],
+            )
+        ]
+    )
+    agy = FakeAgy(classify_map={"äpfel": "Obst & Gemüse", "cola": "Getränke"})
+    svc = SortService(store, trello, agy, enable_ai_learning=True)
+    await svc.sort_card("hit", "card1")
+
+    # Drag "--- Getränke" header above "--- Obst & Gemüse"
+    for idx, item in enumerate(trello.checklists[0].items):
+        if item.name == "--- Getränke":
+            trello.checklists[0].items[idx] = item.model_copy(update={"pos": 1.0})
+
+    res = await svc.sort_card("hit", "card1")
+    assert res.learning_applied is True
+    assert len(agy.learn_calls) == 0
+    assert store.get_market("hit").departments == ["Getränke", "Obst & Gemüse", "Sonstiges"]
+    ordered = [i.name for i in sorted(trello.checklists[0].items, key=lambda i: i.pos)]
+    assert ordered == ["--- Getränke", "Cola", "--- Obst & Gemüse", "Äpfel"]
+
+
+@pytest.mark.asyncio
+async def test_moving_item_under_other_header_saves_market_override(tmp_path):
+    store = YamlStore(tmp_path)
+    store.create_market("HIT", departments=["Konserven & Gewürze", "Kühlregal", "Sonstiges"])
+    trello = FakeTrello(
+        [
+            Checklist(
+                id="cl1",
+                name="Einkauf",
+                items=[
+                    CheckItem(id="i1", name="Mais", state="incomplete", pos=100),
+                    CheckItem(id="i2", name="Käse", state="incomplete", pos=200),
+                ],
+            )
+        ]
+    )
+    agy = FakeAgy(classify_map={"mais": "Konserven & Gewürze", "käse": "Kühlregal"})
+    svc = SortService(store, trello, agy, enable_ai_learning=True)
+    await svc.sort_card("hit", "card1")
+
+    # Drag Mais below "--- Kühlregal"
+    max_pos = max(i.pos for i in trello.checklists[0].items)
+    for idx, item in enumerate(trello.checklists[0].items):
+        if item.id == "i1":
+            trello.checklists[0].items[idx] = item.model_copy(update={"pos": max_pos + 100.0})
+
+    await svc.sort_card("hit", "card1")
+    assert len(agy.learn_calls) == 0
+    assert store.load_item_cache().market_overrides["hit"]["mais"] == "Kühlregal"
+    ordered = [i.name for i in sorted(trello.checklists[0].items, key=lambda i: i.pos)]
+    assert ordered == ["--- Kühlregal", "Käse", "Mais"]
+
+
+@pytest.mark.asyncio
+async def test_market_switch_ignores_previous_market_headers_and_replaces_them(tmp_path):
+    store = YamlStore(tmp_path)
+    store.create_market("Rewe", departments=["Bio-Ecke", "Getränke", "Sonstiges"])
+    store.create_market("Aldi", departments=["Obst & Gemüse", "Getränke", "Sonstiges"])
+    trello = FakeTrello(
+        [
+            Checklist(
+                id="cl1",
+                name="Einkauf",
+                items=[
+                    CheckItem(id="i1", name="Äpfel", state="incomplete", pos=100),
+                    CheckItem(id="i2", name="Cola", state="incomplete", pos=200),
+                ],
+            )
+        ]
+    )
+    agy_rewe = FakeAgy(classify_map={"äpfel": "Bio-Ecke", "cola": "Getränke"})
+    await SortService(store, trello, agy_rewe).sort_card("rewe", "card1")
+
+    # Switch to Aldi while "--- Bio-Ecke" is still on the checklist
+    agy_aldi = FakeAgy(classify_map={"äpfel": "Obst & Gemüse", "cola": "Getränke"})
+    res_aldi = await SortService(store, trello, agy_aldi).sort_card("aldi", "card1")
+    assert res_aldi.learning_applied is False
+    assert store.get_market("aldi").departments == ["Obst & Gemüse", "Getränke", "Sonstiges"]
+    ordered = [i.name for i in sorted(trello.checklists[0].items, key=lambda i: i.pos)]
+    assert ordered == ["--- Obst & Gemüse", "Äpfel", "--- Getränke", "Cola"]
+
+
+@pytest.mark.asyncio
+async def test_standalone_triple_dash_preserved_as_shopping_item(tmp_path):
+    store = YamlStore(tmp_path)
+    store.create_market("Rewe", departments=["Getränke", "Sonstiges"])
+    trello = FakeTrello(
+        [
+            Checklist(
+                id="cl1",
+                name="Einkauf",
+                items=[
+                    CheckItem(id="i1", name="---", state="incomplete", pos=100),
+                    CheckItem(id="i2", name="Cola", state="incomplete", pos=200),
+                ],
+            )
+        ]
+    )
+    agy = FakeAgy(classify_map={"---": "Sonstiges", "cola": "Getränke"})
+    res = await SortService(store, trello, agy).sort_card("rewe", "card1")
+    assert res.total_items == 2
+    assert trello.deleted == []
+    item_ids = {i.id for i in trello.checklists[0].items}
+    assert "i1" in item_ids
+
+
+@pytest.mark.asyncio
+async def test_mid_create_trello_error_invalidates_snapshot(tmp_path):
+    store = YamlStore(tmp_path)
+    store.create_market("Rewe", departments=["Obst & Gemüse", "Getränke", "Sonstiges"])
+    agy = FakeAgy(classify_map={"äpfel": "Obst & Gemüse", "cola": "Getränke"})
+    store.save_snapshot(
+        "card1",
+        "cl1",
+        ChecklistSnapshot(
+            market_id="rewe",
+            items=[SnapshotItem(id="i1", name="Äpfel", department="Obst & Gemüse")],
+            headers=[],
+        ),
+    )
+    trello = FakeTrello(
+        [
+            Checklist(
+                id="cl1",
+                name="Einkauf",
+                items=[
+                    CheckItem(id="i1", name="Äpfel", state="incomplete", pos=100),
+                    CheckItem(id="i2", name="Cola", state="incomplete", pos=200),
+                ],
+            )
+        ],
+        fail_on_create_call=2,
+    )
+    with pytest.raises(TrelloError):
+        await SortService(store, trello, agy).sort_card("rewe", "card1")
+    assert store.get_snapshot("card1", "cl1") is None
