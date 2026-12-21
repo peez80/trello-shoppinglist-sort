@@ -431,20 +431,22 @@
         }
       }
 
+      function stripTokenFromHash() {
+        const rawHash = window.location.hash ? window.location.hash.slice(1) : "";
+        if (!rawHash) return;
+        const remaining = rawHash
+          .split("&")
+          .filter((part) => part && !part.startsWith("token="));
+        const nextUrl =
+          window.location.pathname + (remaining.length ? `#${remaining.join("&")}` : "");
+        window.history.replaceState({}, document.title, nextUrl);
+      }
+
       function captureTokenFromUrl() {
         const hashToken = readTokenFromHash();
         if (hashToken) {
           saveToken(hashToken);
-          return;
-        }
-        const params = new URLSearchParams(window.location.search);
-        const token = params.get("token");
-        if (token !== null && token.trim() !== "") {
-          saveToken(token.trim());
-          params.delete("token");
-          const query = params.toString();
-          const nextUrl = window.location.pathname + (query ? `?${query}` : "") + window.location.hash;
-          window.history.replaceState({}, document.title, nextUrl);
+          stripTokenFromHash();
         }
       }
 
