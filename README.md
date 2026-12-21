@@ -33,9 +33,10 @@ Key variables in `.env`:
 - `TRELLO_TOKEN`: On the same page next to the API Key, generate a token via the *Token* link (grant read/write access to the desired boards).
 - `TRELLO_DEFAULT_CARD_ID`: ID of the default shopping list card (e.g., from the `"id"` field at `https://trello.com/c/<ID>.json`).
 - `TRELLO_BOARD_ID` *(optional)*: When set, the dropdown in the Web UI lists all open cards on the board; otherwise only `TRELLO_DEFAULT_CARD_ID` is shown.
-- `APP_AUTH_TOKEN` *(optional)*: Protects all `/api/*` endpoints via `Authorization: Bearer <token>` or `X-Auth-Token: <token>`.
+- `APP_AUTH_TOKEN` *(required by default)*: Protects all `/api/*` endpoints via `Authorization: Bearer <token>` or `X-Auth-Token: <token>`. Startup fails closed if unset unless `ALLOW_UNAUTHENTICATED=true` is explicitly set for local development.
 - `ENABLE_AI_LEARNING` *(default: `true`)*: Learns each store's department order from manual reorderings in Trello.
 - `AGY_AUTH_TOKEN_FILE`: Host path to the `agy` OAuth token file (`antigravity-oauth-token`), which is mounted in isolation into the container (keeping local host sessions clean). The `agy` CLI is installed directly during the Docker build.
+- **Container permissions (`uid=1000`):** The container runs as non-root user `app` (`uid=1000`, `gid=1000`). Ensure the host `./data` directory and `AGY_AUTH_TOKEN_FILE` are readable/writable by UID `1000` (e.g. `chown -R 1000:1000 ./data` when upgrading from an older root container).
 
 > Never commit `.env`.
 
@@ -47,7 +48,7 @@ docker compose up -d --build
 
 The mobile Web UI is then available on your LAN at `http://<host-ip>:8000/` (port configurable via `APP_PORT`).
 
-- If `APP_AUTH_TOKEN` is set, you can use direct links like `http://<host-ip>:8000/#token=<APP_AUTH_TOKEN>`—the hash token authorizes requests automatically without prompting (and is never sent in server logs). `?token=<APP_AUTH_TOKEN>` and the `401` prompt also continue to work.
+- If `APP_AUTH_TOKEN` is set, you can use direct links like `http://<host-ip>:8000/#token=<APP_AUTH_TOKEN>`—the hash token authorizes requests automatically without prompting (never sent in server logs) and is automatically stripped from the URL bar after loading. The `401` prompt also continues to work.
 - On a smartphone, use *Add to Home Screen* to save the page as an app icon.
 
 ## 3. Run Tests

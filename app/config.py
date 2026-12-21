@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     agy_effort: str = "low"
     agy_model: str | None = None
     app_auth_token: str | None = None
+    allow_unauthenticated: bool = False
 
     @field_validator("trello_board_id", "agy_model", "app_auth_token", mode="before")
     @classmethod
