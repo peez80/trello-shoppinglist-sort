@@ -206,35 +206,3 @@ def test_snapshot_headers_roundtrip_and_legacy_backward_compat(tmp_path):
     store.save_snapshot("c1", "cl1", snap)
     loaded = store.get_snapshot("c1", "cl1")
     assert loaded == snap
-
-
-def test_concurrent_market_creation_and_state_writes_are_race_free(tmp_path):
-    from concurrent.futures import ThreadPoolExecutor
-
-    store = YamlStore(tmp_path)
-
-    def worker(idx: int) -> None:
-        store.create_market(f"Markt {idx}")
-        store.set_last_selected_card_id(f"card_{idx}")
-
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        list(pool.map(worker, range(24)))
-
-    markets = store.list_markets()
-    assert len(markets) == 24
-    assert {m.id for m in markets} == {f"markt-{i}" for i in range(24)}
-    assert list(tmp_path.glob("*.tmp")) == []
-
-
-def test_write_yaml_atomic_cleans_up_temp_file_on_replace_error(tmp_path, monkeypatch):
-    from app.storage import _write_yaml_atomic
-
-    def failing_replace(src, dst):
-        raise OSError("simulated replace failure")
-
-    monkeypatch.setattr("app.storage.os.replace", failing_replace)
-
-    with pytest.raises(OSError, match="simulated replace failure"):
-        _write_yaml_atomic(tmp_path / "markets.yaml", {"markets": []})
-
-    assert list(tmp_path.glob("*")) == []

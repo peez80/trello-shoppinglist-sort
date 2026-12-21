@@ -6,13 +6,9 @@ services:
         required: false
     ports:
       - "${APP_PORT:-8000}:8000"
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
     volumes:
       - ./data:/data
-      - ${AGY_AUTH_TOKEN_FILE:-${HOME}/.gemini/antigravity-cli/antigravity-oauth-token}:/home/app/.gemini/antigravity-cli/antigravity-oauth-token:rw
+      - ${AGY_AUTH_TOKEN_FILE:-${HOME}/.gemini/antigravity-cli/antigravity-oauth-token}:/root/.gemini/antigravity-cli/antigravity-oauth-token:rw
       # Optional: if agy on a given host uses Gemini CLI OAuth credential files, mount only those specific files:
-      # - ${HOME}/.gemini/oauth_creds.json:/home/app/.gemini/oauth_creds.json:rw
-      # - ${HOME}/.gemini/google_accounts.json:/home/app/.gemini/google_accounts.json:ro
+      # - ${HOME}/.gemini/oauth_creds.json:/root/.gemini/oauth_creds.json:rw
+      # - ${HOME}/.gemini/google_accounts.json:/root/.gemini/google_accounts.json:ro

@@ -1,13 +1,12 @@
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-import logging
 from pathlib import Path
 import secrets
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Response, status
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from app.agy_client import AgyClient
 from app.config import Settings, get_settings
@@ -26,11 +25,10 @@ from app.storage import YamlStore
 from app.trello_client import TrelloClient
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
-logger = logging.getLogger(__name__)
 
 
 class CreateMarketRequest(BaseModel):
-    name: str = Field(max_length=80)
+    name: str
 
 
 class MarketsResponse(BaseModel):
@@ -65,11 +63,6 @@ def create_app(
 ) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     resolved_settings = settings if settings is not None else get_settings()
-    if not resolved_settings.app_auth_token and not resolved_settings.allow_unauthenticated:
-        raise RuntimeError(
-            "APP_AUTH_TOKEN must be configured "
-            "(or set ALLOW_UNAUTHENTICATED=true explicitly for local development)."
-        )
     store = YamlStore(resolved_settings.data_dir)
     owns_trello = trello_client is None
     trello = (
@@ -106,13 +99,7 @@ def create_app(
             if owns_trello:
                 await trello.aclose()
 
-    app = FastAPI(
-        title="Trello Einkaufszettel Sorter",
-        lifespan=lifespan,
-        docs_url=None,
-        redoc_url=None,
-        openapi_url=None,
-    )
+    app = FastAPI(title="Trello Einkaufszettel Sorter", lifespan=lifespan)
     app.state.settings = resolved_settings
     app.state.store = store
     app.state.trello = trello
@@ -213,10 +200,9 @@ def create_app(
             else:
                 cards = []
         except TrelloError as exc:
-            logger.error("Trello error while listing cards: %s", exc)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Trello-Anfrage fehlgeschlagen. Bitte später erneut versuchen.",
+                detail=str(exc),
             ) from exc
 
         return CardsResponse(
@@ -257,23 +243,15 @@ def create_app(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=str(exc),
                 ) from exc
-            except TrelloError as exc:
-                logger.error("Trello error while sorting card %s: %s", card_id, exc)
+            except (TrelloError, AgyError) as exc:
                 raise HTTPException(
                     status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail="Trello-Anfrage fehlgeschlagen. Bitte später erneut versuchen.",
-                ) from exc
-            except AgyError as exc:
-                logger.error("Agy error while sorting card %s: %s", card_id, exc)
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail="KI-Klassifizierung fehlgeschlagen. Bitte später erneut versuchen.",
+                    detail=str(exc),
                 ) from exc
             except SafetyValidationError as exc:
-                logger.error("Safety validation failed while sorting card %s: %s", card_id, exc)
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Interner Sicherheitsfehler beim Sortieren. Die Checkliste wurde nicht verändert.",
+                    detail=str(exc),
                 ) from exc
             store.set_last_selected_card_id(card_id)
             return result
