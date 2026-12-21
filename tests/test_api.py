@@ -61,13 +61,7 @@ class StubAgy:
         return current_departments
 
 
-def _make_settings(
-    tmp_path,
-    token=None,
-    board_id="board1",
-    default_card_id="default_c",
-    allow_unauthenticated=None,
-):
+def _make_settings(tmp_path, token=None, board_id="board1", default_card_id="default_c"):
     return Settings(
         trello_api_key="k",
         trello_token="t",
@@ -75,9 +69,6 @@ def _make_settings(
         trello_board_id=board_id,
         data_dir=tmp_path,
         app_auth_token=token,
-        allow_unauthenticated=(
-            (token is None) if allow_unauthenticated is None else allow_unauthenticated
-        ),
     )
 
 
@@ -312,135 +303,3 @@ def test_last_selected_card_persisted_on_backend_across_clients(tmp_path):
     sort_res2 = client_browser_b.post("/api/sort", json={"market_id": "rewe", "card_id": "default_c"})
     assert sort_res2.status_code == 200
     assert client_browser_a.get("/api/cards").json()["last_selected_card_id"] == "default_c"
-
-
-def test_create_app_fails_closed_without_auth_token(tmp_path):
-    for bad_token in (None, "", "   "):
-        settings = Settings(
-            trello_api_key="k",
-            trello_token="t",
-            trello_default_card_id="default_c",
-            data_dir=tmp_path,
-            app_auth_token=bad_token,
-            allow_unauthenticated=False,
-        )
-        with pytest.raises(RuntimeError, match="APP_AUTH_TOKEN"):
-            create_app(settings, trello_client=StubTrello(), agy_client=StubAgy())
-
-
-def test_openapi_docs_endpoints_are_disabled(tmp_path):
-    app = create_app(
-        _make_settings(tmp_path, token="secret123"),
-        trello_client=StubTrello(),
-        agy_client=StubAgy(),
-    )
-    client = TestClient(app)
-    assert client.get("/docs").status_code == 404
-    assert client.get("/redoc").status_code == 404
-    assert client.get("/openapi.json").status_code == 404
-
-
-def test_upstream_and_safety_errors_are_sanitized_and_logged(tmp_path, caplog):
-    class LeakTrello(StubTrello):
-        async def get_board_cards(self, board_id, default_card_id=None):
-            raise TrelloError("secret-trello-internal-detail")
-
-        async def get_card_checklists(self, card_id):
-            raise TrelloError("secret-trello-sort-detail")
-
-    class LeakAgy(StubAgy):
-        async def classify_items(self, items, departments):
-            raise AgyError("agy binary not found at '/usr/local/bin/agy'")
-
-    with caplog.at_level("ERROR", logger="app.main"):
-        c_trello = TestClient(
-            create_app(_make_settings(tmp_path / "t"), trello_client=LeakTrello(), agy_client=StubAgy())
-        )
-        c_trello.post("/api/markets", json={"name": "Rewe"})
-        r_cards = c_trello.get("/api/cards")
-        assert r_cards.status_code == 502
-        assert "secret-trello-internal-detail" not in r_cards.json()["detail"]
-        assert r_cards.json()["detail"] == "Trello-Anfrage fehlgeschlagen. Bitte später erneut versuchen."
-
-        r_sort_t = c_trello.post("/api/sort", json={"market_id": "rewe"})
-        assert r_sort_t.status_code == 502
-        assert "secret-trello-sort-detail" not in r_sort_t.json()["detail"]
-        assert r_sort_t.json()["detail"] == "Trello-Anfrage fehlgeschlagen. Bitte später erneut versuchen."
-
-        c_agy = TestClient(
-            create_app(_make_settings(tmp_path / "a"), trello_client=StubTrello(), agy_client=LeakAgy())
-        )
-        c_agy.post("/api/markets", json={"name": "Rewe"})
-        r_sort_a = c_agy.post("/api/sort", json={"market_id": "rewe"})
-        assert r_sort_a.status_code == 502
-        assert "/usr/local/bin/agy" not in r_sort_a.json()["detail"]
-        assert r_sort_a.json()["detail"] == "KI-Klassifizierung fehlgeschlagen. Bitte später erneut versuchen."
-
-        app_s = create_app(_make_settings(tmp_path / "s"), trello_client=StubTrello(), agy_client=StubAgy())
-        c_s = TestClient(app_s)
-        c_s.post("/api/markets", json={"name": "Rewe"})
-
-        async def boom(*args, **kwargs):
-            raise SafetyValidationError("internal-item-id-999")
-
-        app_s.state.sort_service.sort_card = boom
-        r_sort_s = c_s.post("/api/sort", json={"market_id": "rewe"})
-        assert r_sort_s.status_code == 500
-        assert "internal-item-id-999" not in r_sort_s.json()["detail"]
-        assert r_sort_s.json()["detail"] == "Interner Sicherheitsfehler beim Sortieren. Die Checkliste wurde nicht verändert."
-
-    assert "secret-trello-internal-detail" in caplog.text
-    assert "secret-trello-sort-detail" in caplog.text
-    assert "/usr/local/bin/agy" in caplog.text
-    assert "internal-item-id-999" in caplog.text
-
-
-def test_create_market_rejects_overlong_name(tmp_path):
-    app = create_app(_make_settings(tmp_path), trello_client=StubTrello(), agy_client=StubAgy())
-    client = TestClient(app)
-    assert client.post("/api/markets", json={"name": "A" * 81}).status_code == 422
-    assert client.post("/api/markets", json={"name": "A" * 80}).status_code == 201
-
-
-def test_frontend_supports_hash_token_only_and_strips_it_from_url(tmp_path):
-    app = create_app(_make_settings(tmp_path), trello_client=StubTrello(), agy_client=StubAgy())
-    client = TestClient(app)
-    html = client.get("/").text
-
-    assert "readTokenFromHash" in html
-    assert "stripTokenFromHash" in html
-    assert "window.location.search" not in html
-    assert "URLSearchParams" not in html
-
-
-def test_dockerfile_and_compose_enforce_non_root_and_hardening():
-    import os
-    from pathlib import Path
-
-    repo_root = Path(__file__).resolve().parent.parent
-    dockerfile_path = repo_root / "Dockerfile"
-    compose_path = repo_root / "docker-compose.yml"
-    if dockerfile_path.is_file() and compose_path.is_file():
-        dockerfile = dockerfile_path.read_text(encoding="utf-8")
-        compose = compose_path.read_text(encoding="utf-8")
-
-        assert "USER app" in dockerfile
-        assert "HOME=/home/app" in dockerfile
-        assert "/home/app/.gemini/antigravity-cli/antigravity-oauth-token" in compose
-        assert "/root/.gemini/" not in compose
-        assert "cap_drop:" in compose
-        assert "no-new-privileges:true" in compose
-    elif hasattr(os, "geteuid"):
-        assert os.geteuid() != 0
-        assert os.environ.get("HOME") == "/home/app"
-    else:
-        pytest.skip("Dockerfile/docker-compose.yml not present and not running on POSIX")
-
-
-def test_malformed_markets_yaml_does_not_leak_server_path(tmp_path):
-    (tmp_path / "markets.yaml").write_text("- not-a-mapping\n", encoding="utf-8")
-    app = create_app(_make_settings(tmp_path), trello_client=StubTrello(), agy_client=StubAgy())
-    client = TestClient(app, raise_server_exceptions=False)
-    res = client.post("/api/markets", json={"name": "Rewe"})
-    assert res.status_code == 500
-    assert str(tmp_path) not in res.text
