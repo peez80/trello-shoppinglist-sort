@@ -298,6 +298,47 @@ def test_replace_market_departments_prunes_orphaned_overrides_and_invalidates_al
     )
     assert store.get_snapshot("c3", "cl3") == snap_rewe
 
+    # Human-editable YAML must not emit anchors/aliases when invalidating multiple snapshots
+    snapshots_text = store.snapshots_path.read_text(encoding="utf-8")
+    assert "&id" not in snapshots_text
+    assert "*id" not in snapshots_text
+
+
+def test_delete_market_cleans_up_overrides_and_snapshots(tmp_path):
+    store = YamlStore(tmp_path)
+    store.create_market("Rewe", departments=["Obst", "Getränke"])
+    store.create_market("HIT", departments=["Obst", "Getränke"])
+
+    cache = store.load_item_cache()
+    cache.defaults = {"äpfel": "Obst"}
+    cache.market_overrides = {
+        "rewe": {"birnen": "Obst"},
+        "hit": {"cola": "Getränke"},
+    }
+    store.save_item_cache(cache)
+
+    snap_rewe = ChecklistSnapshot(
+        market_id="rewe",
+        items=[SnapshotItem(id="i1", name="Äpfel", department="Obst")],
+        headers=[SnapshotHeader(id="h1", department="Obst")],
+    )
+    snap_hit = ChecklistSnapshot(
+        market_id="hit",
+        items=[SnapshotItem(id="i2", name="Cola", department="Getränke")],
+        headers=[SnapshotHeader(id="h2", department="Getränke")],
+    )
+    store.save_snapshot("c1", "cl1", snap_rewe)
+    store.save_snapshot("c2", "cl2", snap_hit)
+
+    store.delete_market("rewe")
+
+    reloaded_cache = store.load_item_cache()
+    assert "rewe" not in reloaded_cache.market_overrides
+    assert reloaded_cache.market_overrides == {"hit": {"cola": "Getränke"}}
+    assert reloaded_cache.defaults == {"äpfel": "Obst"}
+    assert store.get_snapshot("c1", "cl1") is None
+    assert store.get_snapshot("c2", "cl2") == snap_hit
+
 
 def test_cache_summary_and_clear_overrides_and_defaults_idempotent(tmp_path):
     store = YamlStore(tmp_path)

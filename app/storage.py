@@ -173,6 +173,21 @@ class YamlStore:
             raise MarketNotFoundError(f"Market not found: {market_id}")
         self._save_markets(remaining)
 
+        cache = self.load_item_cache()
+        if market_id in cache.market_overrides:
+            del cache.market_overrides[market_id]
+            self.save_item_cache(cache)
+
+        snapshots_data = _read_yaml(self.snapshots_path)
+        if snapshots_data:
+            remaining_snapshots = {
+                key: raw
+                for key, raw in snapshots_data.items()
+                if not (isinstance(raw, dict) and raw.get("market_id") == market_id)
+            }
+            if len(remaining_snapshots) != len(snapshots_data):
+                _write_yaml_atomic(self.snapshots_path, remaining_snapshots)
+
     def update_market_departments(
         self, market_id: str, departments: list[str]
     ) -> Market:
@@ -219,14 +234,13 @@ class YamlStore:
         snapshots_data = _read_yaml(self.snapshots_path)
         if snapshots_data:
             snapshots_dirty = False
-            sentinel = ChecklistSnapshot(
-                market_id=UI_UPDATED_SNAPSHOT_MARKET_ID,
-                items=[],
-                headers=[],
-            ).model_dump()
             for key, raw in list(snapshots_data.items()):
                 if isinstance(raw, dict) and raw.get("market_id") == market_id:
-                    snapshots_data[key] = sentinel
+                    snapshots_data[key] = ChecklistSnapshot(
+                        market_id=UI_UPDATED_SNAPSHOT_MARKET_ID,
+                        items=[],
+                        headers=[],
+                    ).model_dump()
                     snapshots_dirty = True
             if snapshots_dirty:
                 _write_yaml_atomic(self.snapshots_path, snapshots_data)

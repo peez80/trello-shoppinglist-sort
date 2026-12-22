@@ -424,3 +424,42 @@ def test_frontend_includes_category_management_view(tmp_path):
     assert "/api/cache/summary" in html
     assert "/api/cache/defaults" in html
     assert "/overrides" in html
+    # Category view reloads markets on open and returns to main view on load failure
+    assert 'apiFetch("/api/markets")' in html
+    assert "mainView.classList.remove(\"hidden\")" in html
+
+
+@pytest.mark.asyncio
+async def test_category_update_serializes_with_inflight_sort(tmp_path):
+    sort_entered = asyncio.Event()
+    release_sort = asyncio.Event()
+
+    class BlockingTrello(StubTrello):
+        async def get_card_checklists(self, card_id):
+            sort_entered.set()
+            await release_sort.wait()
+            return await super().get_card_checklists(card_id)
+
+    app = create_app(_make_settings(tmp_path), trello_client=BlockingTrello(), agy_client=StubAgy())
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        assert (await client.post("/api/markets", json={"name": "HIT"})).status_code == 201
+        sort_task = asyncio.create_task(client.post("/api/sort", json={"market_id": "hit"}))
+        await sort_entered.wait()
+
+        update_task = asyncio.create_task(
+            client.put("/api/markets/hit/departments", json={"departments": ["Getränke", "Obst"]})
+        )
+        await asyncio.sleep(0.05)
+        # Update MUST wait for sort_lock instead of racing with in-flight sort
+        assert not update_task.done()
+
+        release_sort.set()
+        sort_res, update_res = await asyncio.gather(sort_task, update_task)
+
+    assert sort_res.status_code == 200
+    assert update_res.status_code == 200
+    assert app.state.store.get_market("hit").departments == ["Getränke", "Obst"]
+    snap = app.state.store.get_snapshot("default_c", "cl1")
+    assert snap is not None
+    assert snap.market_id == "__ui_updated__"

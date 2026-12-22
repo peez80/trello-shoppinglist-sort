@@ -827,6 +827,10 @@
           ];
           if (result.learning_applied && Array.isArray(result.learned_departments)) {
             lines.push(`Route angepasst: ${result.learned_departments.join(" → ")}`);
+            const marketIdx = markets.findIndex((m) => m.id === market.id);
+            if (marketIdx !== -1) {
+              markets[marketIdx] = { ...markets[marketIdx], departments: [...result.learned_departments] };
+            }
           } else {
             lines.push("Route angepasst: keine Änderungen");
           }
@@ -1073,18 +1077,25 @@
       }
 
       async function loadCategoryData() {
-        const [defResp, summaryResp] = await Promise.all([
+        const [marketsResp, defResp, summaryResp] = await Promise.all([
+          apiFetch("/api/markets"),
           apiFetch("/api/default-departments"),
           apiFetch("/api/cache/summary"),
         ]);
+        if (!marketsResp.ok) {
+          throw new Error(await extractErrorMessage(marketsResp));
+        }
         if (!defResp.ok) {
           throw new Error(await extractErrorMessage(defResp));
         }
         if (!summaryResp.ok) {
           throw new Error(await extractErrorMessage(summaryResp));
         }
+        const marketsData = await marketsResp.json();
         const defData = await defResp.json();
         const summaryData = await summaryResp.json();
+        markets = Array.isArray(marketsData.markets) ? marketsData.markets : [];
+        renderMarkets();
         defaultDepartments = Array.isArray(defData.departments) ? defData.departments : [];
         cacheSummary = {
           defaults_count: Number(summaryData.defaults_count) || 0,
@@ -1106,6 +1117,8 @@
           populateCategoryTargetSelect();
           loadDraftForSelectedTarget();
         } catch (err) {
+          categoryView.classList.add("hidden");
+          mainView.classList.remove("hidden");
           showFeedback("error", "Kategorieverwaltung konnte nicht geladen werden", [
             err.message || String(err),
           ]);

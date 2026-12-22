@@ -184,13 +184,14 @@ def create_app(
 
     @api_router.delete("/markets/{market_id}", status_code=status.HTTP_204_NO_CONTENT)
     async def delete_market(market_id: str) -> Response:
-        try:
-            store.delete_market(market_id)
-        except MarketNotFoundError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=str(exc),
-            ) from exc
+        async with app.state.sort_lock:
+            try:
+                store.delete_market(market_id)
+            except MarketNotFoundError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=str(exc),
+                ) from exc
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @api_router.get("/default-departments", response_model=DefaultDepartmentsResponse)
@@ -201,13 +202,14 @@ def create_app(
     async def update_default_departments(
         payload: UpdateDepartmentsRequest,
     ) -> DefaultDepartmentsResponse:
-        try:
-            departments = store.update_default_departments(payload.departments)
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(exc),
-            ) from exc
+        async with app.state.sort_lock:
+            try:
+                departments = store.update_default_departments(payload.departments)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=str(exc),
+                ) from exc
         return DefaultDepartmentsResponse(departments=departments)
 
     @api_router.put(
@@ -218,20 +220,21 @@ def create_app(
         market_id: str,
         payload: UpdateDepartmentsRequest,
     ) -> UpdateMarketDepartmentsResponse:
-        try:
-            market, removed_overrides = store.replace_market_departments(
-                market_id, payload.departments
-            )
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(exc),
-            ) from exc
-        except MarketNotFoundError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=str(exc),
-            ) from exc
+        async with app.state.sort_lock:
+            try:
+                market, removed_overrides = store.replace_market_departments(
+                    market_id, payload.departments
+                )
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=str(exc),
+                ) from exc
+            except MarketNotFoundError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=str(exc),
+                ) from exc
         return UpdateMarketDepartmentsResponse(
             market=market,
             removed_overrides=removed_overrides,
@@ -250,13 +253,14 @@ def create_app(
         response_model=ClearOverridesResponse,
     )
     async def clear_market_overrides(market_id: str) -> ClearOverridesResponse:
-        try:
-            removed_count = store.clear_market_overrides(market_id)
-        except MarketNotFoundError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=str(exc),
-            ) from exc
+        async with app.state.sort_lock:
+            try:
+                removed_count = store.clear_market_overrides(market_id)
+            except MarketNotFoundError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=str(exc),
+                ) from exc
         return ClearOverridesResponse(
             market_id=market_id,
             removed_count=removed_count,
@@ -264,7 +268,8 @@ def create_app(
 
     @api_router.delete("/cache/defaults", response_model=ClearOverridesResponse)
     async def clear_default_cache() -> ClearOverridesResponse:
-        removed_count = store.clear_default_item_cache()
+        async with app.state.sort_lock:
+            removed_count = store.clear_default_item_cache()
         return ClearOverridesResponse(
             market_id=None,
             removed_count=removed_count,
