@@ -303,3 +303,110 @@ def test_last_selected_card_persisted_on_backend_across_clients(tmp_path):
     sort_res2 = client_browser_b.post("/api/sort", json={"market_id": "rewe", "card_id": "default_c"})
     assert sort_res2.status_code == 200
     assert client_browser_a.get("/api/cards").json()["last_selected_card_id"] == "default_c"
+
+
+def test_category_management_endpoints_crud_validation_and_cache_resets(tmp_path):
+    from app.models import DEFAULT_DEPARTMENTS
+
+    app = create_app(_make_settings(tmp_path), trello_client=StubTrello(), agy_client=StubAgy())
+    client = TestClient(app)
+
+    # Default departments GET & PUT validation
+    res_def = client.get("/api/default-departments")
+    assert res_def.status_code == 200
+    assert res_def.json() == {"departments": DEFAULT_DEPARTMENTS}
+
+    assert client.put("/api/default-departments", json={"departments": []}).status_code == 400
+    assert client.put("/api/default-departments", json={"departments": ["Obst", "obst"]}).status_code == 400
+    assert client.put("/api/default-departments", json={"departments": ["--- Obst"]}).status_code == 400
+    assert client.put("/api/default-departments", json={"departments": ["A" * 81]}).status_code == 400
+
+    res_def_put = client.put(
+        "/api/default-departments",
+        json={"departments": ["  Obst  ", "Getränke", "Sonstiges"]},
+    )
+    assert res_def_put.status_code == 200
+    assert res_def_put.json() == {"departments": ["Obst", "Getränke", "Sonstiges"]}
+
+    # Newly created market inherits updated default departments
+    created = client.post("/api/markets", json={"name": "HIT"}).json()
+    assert created["departments"] == ["Obst", "Getränke", "Sonstiges"]
+
+    # Seed cache with defaults + market overrides
+    store = app.state.store
+    cache = store.load_item_cache()
+    cache.defaults = {"äpfel": "Obst", "cola": "Getränke"}
+    cache.market_overrides = {"hit": {"birnen": "Obst", "wasser": "Getränke"}}
+    store.save_item_cache(cache)
+
+    # Unknown market -> 404; invalid departments -> 400
+    assert client.put("/api/markets/missing/departments", json={"departments": ["Obst"]}).status_code == 404
+    assert client.put("/api/markets/hit/departments", json={"departments": []}).status_code == 400
+    assert client.put("/api/markets/hit/departments", json={"departments": ["Obst", "obst"]}).status_code == 400
+
+    # Valid update prunes orphaned override for removed category "Obst"
+    res_upd = client.put(
+        "/api/markets/hit/departments",
+        json={"departments": ["Getränke", "Gemüse", "Sonstiges"]},
+    )
+    assert res_upd.status_code == 200
+    assert res_upd.json() == {
+        "market": {
+            "id": "hit",
+            "name": "HIT",
+            "departments": ["Getränke", "Gemüse", "Sonstiges"],
+        },
+        "removed_overrides": 1,
+    }
+
+    # Cache summary reflects remaining counts
+    assert client.get("/api/cache/summary").json() == {
+        "defaults_count": 2,
+        "market_override_counts": {"hit": 1},
+    }
+
+    # Clear market overrides (404 on unknown, idempotent on second call)
+    assert client.delete("/api/markets/missing/overrides").status_code == 404
+    res_clr_m = client.delete("/api/markets/hit/overrides")
+    assert res_clr_m.status_code == 200
+    assert res_clr_m.json() == {"market_id": "hit", "removed_count": 1}
+    assert client.delete("/api/markets/hit/overrides").json() == {"market_id": "hit", "removed_count": 0}
+
+    # Seed another override to prove clearing defaults does not touch market overrides
+    cache2 = store.load_item_cache()
+    cache2.market_overrides = {"hit": {"wasser": "Getränke"}}
+    store.save_item_cache(cache2)
+
+    res_clr_d = client.delete("/api/cache/defaults")
+    assert res_clr_d.status_code == 200
+    assert res_clr_d.json() == {"market_id": None, "removed_count": 2}
+    assert client.delete("/api/cache/defaults").json() == {"market_id": None, "removed_count": 0}
+    assert client.get("/api/cache/summary").json() == {
+        "defaults_count": 0,
+        "market_override_counts": {"hit": 1},
+    }
+
+
+def test_optional_auth_token_protects_category_management_routes(tmp_path):
+    app = create_app(
+        _make_settings(tmp_path, token="secret123"),
+        trello_client=StubTrello(),
+        agy_client=StubAgy(),
+    )
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer secret123"}
+    assert client.post("/api/markets", json={"name": "HIT"}, headers=headers).status_code == 201
+
+    assert client.get("/api/default-departments").status_code == 401
+    assert client.put("/api/default-departments", json={"departments": ["Obst"]}).status_code == 401
+    assert client.put("/api/markets/hit/departments", json={"departments": ["Obst"]}).status_code == 401
+    assert client.get("/api/cache/summary").status_code == 401
+    assert client.delete("/api/markets/hit/overrides").status_code == 401
+    assert client.delete("/api/cache/defaults").status_code == 401
+
+    assert client.get("/api/default-departments", headers=headers).status_code == 200
+    assert client.put("/api/default-departments", json={"departments": ["Obst"]}, headers=headers).status_code == 200
+    assert client.put("/api/markets/hit/departments", json={"departments": ["Obst"]}, headers=headers).status_code == 200
+    assert client.get("/api/cache/summary", headers=headers).status_code == 200
+    assert client.delete("/api/markets/hit/overrides", headers=headers).status_code == 200
+    assert client.delete("/api/cache/defaults", headers=headers).status_code == 200
