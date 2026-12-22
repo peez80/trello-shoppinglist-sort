@@ -206,3 +206,166 @@ def test_snapshot_headers_roundtrip_and_legacy_backward_compat(tmp_path):
     store.save_snapshot("c1", "cl1", snap)
     loaded = store.get_snapshot("c1", "cl1")
     assert loaded == snap
+
+
+def test_validate_departments_trims_and_rejects_invalid():
+    from app.storage import validate_departments
+
+    assert validate_departments(["  Obst  ", "Gemüse"]) == ["Obst", "Gemüse"]
+
+    with pytest.raises(ValueError, match="Mindestens eine Kategorie"):
+        validate_departments([])
+    with pytest.raises(ValueError, match="leer"):
+        validate_departments(["Obst", "   "])
+    with pytest.raises(ValueError, match="80"):
+        validate_departments(["A" * 81])
+    with pytest.raises(ValueError, match="---"):
+        validate_departments(["--- Obst"])
+    with pytest.raises(ValueError, match="Doppelte Kategorie"):
+        validate_departments(["Obst", "obst"])
+
+
+def test_default_departments_roundtrip_and_preserved_across_market_writes(tmp_path):
+    store = YamlStore(tmp_path)
+    assert store.get_default_departments() == DEFAULT_DEPARTMENTS
+
+    saved = store.update_default_departments(["  Obst  ", "Getränke"])
+    assert saved == ["Obst", "Getränke"]
+    assert store.get_default_departments() == ["Obst", "Getränke"]
+
+    lidl = store.create_market("Lidl")
+    assert lidl.departments == ["Obst", "Getränke"]
+    assert store.get_default_departments() == ["Obst", "Getränke"]
+
+    store.update_market_departments("lidl", ["Getränke", "Obst"])
+    assert store.get_default_departments() == ["Obst", "Getränke"]
+
+    store.delete_market("lidl")
+    assert store.get_default_departments() == ["Obst", "Getränke"]
+
+
+def test_replace_market_departments_prunes_orphaned_overrides_and_invalidates_all_market_snapshots(
+    tmp_path,
+):
+    from app.storage import UI_UPDATED_SNAPSHOT_MARKET_ID
+
+    store = YamlStore(tmp_path)
+    hit = store.create_market("HIT", departments=["Obst & Gemüse", "Getränke", "Sonstiges"])
+    rewe = store.create_market("Rewe", departments=["Obst & Gemüse", "Getränke", "Sonstiges"])
+
+    cache = store.load_item_cache()
+    cache.defaults = {"äpfel": "Obst & Gemüse", "cola": "Getränke"}
+    cache.market_overrides = {
+        "hit": {"birnen": "Obst & Gemüse", "wasser": "Getränke", "feuerzeuge": "Sonstiges"},
+        "rewe": {"birnen": "Obst & Gemüse"},
+    }
+    store.save_item_cache(cache)
+
+    snap_hit_1 = ChecklistSnapshot(
+        market_id="hit",
+        items=[SnapshotItem(id="i1", name="Äpfel", department="Obst & Gemüse")],
+        headers=[SnapshotHeader(id="h1", department="Obst & Gemüse")],
+    )
+    snap_hit_2 = ChecklistSnapshot(
+        market_id="hit",
+        items=[SnapshotItem(id="i2", name="Cola", department="Getränke")],
+        headers=[SnapshotHeader(id="h2", department="Getränke")],
+    )
+    snap_rewe = ChecklistSnapshot(
+        market_id="rewe",
+        items=[SnapshotItem(id="i3", name="Birnen", department="Obst & Gemüse")],
+        headers=[SnapshotHeader(id="h3", department="Obst & Gemüse")],
+    )
+    store.save_snapshot("c1", "cl1", snap_hit_1)
+    store.save_snapshot("c2", "cl2", snap_hit_2)
+    store.save_snapshot("c3", "cl3", snap_rewe)
+
+    updated, removed_overrides = store.replace_market_departments(
+        hit.id, ["  Getränke ", "Obst"]
+    )
+    assert updated.departments == ["Getränke", "Obst"]
+    assert removed_overrides == 2  # birnen (Obst & Gemüse) and feuerzeuge (Sonstiges)
+
+    reloaded_cache = store.load_item_cache()
+    assert reloaded_cache.market_overrides["hit"] == {"wasser": "Getränke"}
+    assert reloaded_cache.market_overrides["rewe"] == {"birnen": "Obst & Gemüse"}
+
+    assert store.get_snapshot("c1", "cl1") == ChecklistSnapshot(
+        market_id=UI_UPDATED_SNAPSHOT_MARKET_ID, items=[], headers=[]
+    )
+    assert store.get_snapshot("c2", "cl2") == ChecklistSnapshot(
+        market_id=UI_UPDATED_SNAPSHOT_MARKET_ID, items=[], headers=[]
+    )
+    assert store.get_snapshot("c3", "cl3") == snap_rewe
+
+    # Human-editable YAML must not emit anchors/aliases when invalidating multiple snapshots
+    snapshots_text = store.snapshots_path.read_text(encoding="utf-8")
+    assert "&id" not in snapshots_text
+    assert "*id" not in snapshots_text
+
+
+def test_delete_market_cleans_up_overrides_and_snapshots(tmp_path):
+    store = YamlStore(tmp_path)
+    store.create_market("Rewe", departments=["Obst", "Getränke"])
+    store.create_market("HIT", departments=["Obst", "Getränke"])
+
+    cache = store.load_item_cache()
+    cache.defaults = {"äpfel": "Obst"}
+    cache.market_overrides = {
+        "rewe": {"birnen": "Obst"},
+        "hit": {"cola": "Getränke"},
+    }
+    store.save_item_cache(cache)
+
+    snap_rewe = ChecklistSnapshot(
+        market_id="rewe",
+        items=[SnapshotItem(id="i1", name="Äpfel", department="Obst")],
+        headers=[SnapshotHeader(id="h1", department="Obst")],
+    )
+    snap_hit = ChecklistSnapshot(
+        market_id="hit",
+        items=[SnapshotItem(id="i2", name="Cola", department="Getränke")],
+        headers=[SnapshotHeader(id="h2", department="Getränke")],
+    )
+    store.save_snapshot("c1", "cl1", snap_rewe)
+    store.save_snapshot("c2", "cl2", snap_hit)
+
+    store.delete_market("rewe")
+
+    reloaded_cache = store.load_item_cache()
+    assert "rewe" not in reloaded_cache.market_overrides
+    assert reloaded_cache.market_overrides == {"hit": {"cola": "Getränke"}}
+    assert reloaded_cache.defaults == {"äpfel": "Obst"}
+    assert store.get_snapshot("c1", "cl1") is None
+    assert store.get_snapshot("c2", "cl2") == snap_hit
+
+
+def test_cache_summary_and_clear_overrides_and_defaults_idempotent(tmp_path):
+    store = YamlStore(tmp_path)
+    store.create_market("HIT")
+    store.create_market("Rewe")
+
+    cache = store.load_item_cache()
+    cache.defaults = {"äpfel": "Obst & Gemüse", "cola": "Getränke"}
+    cache.market_overrides = {
+        "hit": {"birnen": "Obst", "zwiebeln": "Gemüse"},
+        "rewe": {"mais": "Kühlregal"},
+    }
+    store.save_item_cache(cache)
+
+    defaults_count, market_counts = store.get_cache_summary()
+    assert defaults_count == 2
+    assert market_counts == {"hit": 2, "rewe": 1}
+
+    assert store.clear_market_overrides("hit") == 2
+    assert store.clear_market_overrides("hit") == 0
+    assert store.load_item_cache().market_overrides == {"rewe": {"mais": "Kühlregal"}}
+
+    with pytest.raises(MarketNotFoundError):
+        store.clear_market_overrides("unknown")
+
+    assert store.clear_default_item_cache() == 2
+    assert store.clear_default_item_cache() == 0
+    reloaded = store.load_item_cache()
+    assert reloaded.defaults == {}
+    assert reloaded.market_overrides == {"rewe": {"mais": "Kühlregal"}}
