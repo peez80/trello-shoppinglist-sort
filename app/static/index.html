@@ -321,6 +321,108 @@
     .hidden {
       display: none !important;
     }
+
+    .view-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .footer-nav {
+      text-align: center;
+      padding: 4px 0 8px;
+    }
+
+    .footer-link {
+      background: transparent;
+      color: var(--muted);
+      font-size: 0.85rem;
+      font-weight: 500;
+      padding: 8px 12px;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      border-radius: 8px;
+    }
+
+    .footer-link:active:not(:disabled) {
+      color: var(--accent);
+    }
+
+    .subview-header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .subview-header h2 {
+      margin: 0;
+      font-size: 1.2rem;
+      font-weight: 700;
+    }
+
+    .category-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .category-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .category-row input[type="text"] {
+      flex: 1;
+      min-width: 0;
+      min-height: 44px;
+      padding: 8px 10px;
+      font-size: 0.96rem;
+    }
+
+    .btn-sm {
+      min-width: 40px;
+      min-height: 44px;
+      padding: 0;
+      border-radius: 10px;
+      font-size: 1rem;
+      flex-shrink: 0;
+    }
+
+    .btn-delete.btn-sm {
+      min-width: 40px;
+      min-height: 44px;
+      font-size: 1.2rem;
+    }
+
+    .add-category-row {
+      margin-top: 12px;
+      display: flex;
+      gap: 8px;
+      align-items: stretch;
+    }
+
+    .category-actions {
+      margin-top: 14px;
+      display: flex;
+      gap: 8px;
+    }
+
+    .overrides-info {
+      margin: 0 0 10px;
+      font-size: 0.92rem;
+      color: var(--muted);
+    }
+
+    .btn-danger-full {
+      width: 100%;
+      min-height: 48px;
+      padding: 10px 14px;
+      background: var(--danger-bg);
+      color: var(--danger);
+      border: 1px solid var(--border);
+      font-weight: 600;
+    }
   </style>
 </head>
 <body>
@@ -330,44 +432,106 @@
       <p>Markt antippen – die Checkliste wird passend zur Laufroute sortiert.</p>
     </header>
 
-    <section class="card" aria-label="Trello-Karte auswählen">
-      <label class="field-label" for="card-select">Trello-Karte</label>
-      <div class="card-row">
-        <select id="card-select" aria-label="Trello-Karte">
-          <option value="">Karten werden geladen…</option>
-        </select>
-        <button id="refresh-cards-btn" class="btn-icon" type="button" title="Karten neu laden" aria-label="Karten neu laden">↻</button>
-      </div>
-    </section>
-
     <section id="feedback" class="feedback hidden" role="status" aria-live="polite"></section>
 
-    <section class="card" aria-label="Märkte">
-      <h2 class="section-title">Markt wählen</h2>
-      <div id="market-list" class="market-list">
-        <p class="empty-state">Märkte werden geladen…</p>
+    <div id="main-view" class="view-stack">
+      <section class="card" aria-label="Trello-Karte auswählen">
+        <label class="field-label" for="card-select">Trello-Karte</label>
+        <div class="card-row">
+          <select id="card-select" aria-label="Trello-Karte">
+            <option value="">Karten werden geladen…</option>
+          </select>
+          <button id="refresh-cards-btn" class="btn-icon" type="button" title="Karten neu laden" aria-label="Karten neu laden">↻</button>
+        </div>
+      </section>
+
+      <section class="card" aria-label="Märkte">
+        <h2 class="section-title">Markt wählen</h2>
+        <div id="market-list" class="market-list">
+          <p class="empty-state">Märkte werden geladen…</p>
+        </div>
+
+        <button id="show-add-form-btn" class="add-market-toggle" type="button">+ Neuer Markt</button>
+
+        <form id="add-market-form" class="add-market-form hidden">
+          <label class="field-label" for="new-market-name">Name des neuen Marktes</label>
+          <input id="new-market-name" type="text" placeholder="z. B. Rewe, Edeka, Lidl" maxlength="80" autocomplete="off">
+          <div class="add-market-actions">
+            <button id="add-market-submit" class="btn-primary" type="submit">Hinzufügen</button>
+            <button id="add-market-cancel" class="btn-secondary" type="button">Abbrechen</button>
+          </div>
+        </form>
+      </section>
+
+      <footer class="footer-nav">
+        <button id="open-categories-btn" class="footer-link" type="button">Kategorien verwalten</button>
+      </footer>
+    </div>
+
+    <div id="category-view" class="view-stack hidden" aria-label="Kategorien verwalten">
+      <div class="subview-header">
+        <button id="close-categories-btn" class="btn-secondary" type="button">← Zurück</button>
+        <h2>Kategorien verwalten</h2>
       </div>
 
-      <button id="show-add-form-btn" class="add-market-toggle" type="button">+ Neuer Markt</button>
+      <section class="card" aria-label="Markt oder Vorlage auswählen">
+        <label class="field-label" for="category-target-select">Markt / Vorlage</label>
+        <select id="category-target-select" aria-label="Markt oder Vorlage"></select>
+      </section>
 
-      <form id="add-market-form" class="add-market-form hidden">
-        <label class="field-label" for="new-market-name">Name des neuen Marktes</label>
-        <input id="new-market-name" type="text" placeholder="z. B. Rewe, Edeka, Lidl" maxlength="80" autocomplete="off">
-        <div class="add-market-actions">
-          <button id="add-market-submit" class="btn-primary" type="submit">Hinzufügen</button>
-          <button id="add-market-cancel" class="btn-secondary" type="button">Abbrechen</button>
+      <section class="card" aria-label="Kategorien bearbeiten">
+        <h3 class="section-title">Kategorien (Laufroute)</h3>
+        <div id="category-list" class="category-list"></div>
+
+        <form id="add-category-form" class="add-category-row">
+          <input id="new-category-input" type="text" placeholder="Neue Kategorie hinzufügen…" maxlength="80" autocomplete="off" aria-label="Neue Kategorie hinzufügen">
+          <button id="add-category-btn" class="btn-icon" type="submit" title="Kategorie hinzufügen" aria-label="Kategorie hinzufügen">+</button>
+        </form>
+
+        <div class="category-actions">
+          <button id="save-categories-btn" class="btn-primary" type="button" disabled>Änderungen speichern</button>
+          <button id="discard-categories-btn" class="btn-secondary" type="button" disabled>Verwerfen</button>
         </div>
-      </form>
-    </section>
+      </section>
+
+      <section class="card" aria-label="Produkt-Overrides zurücksetzen">
+        <h3 id="overrides-heading" class="section-title">Produkt-Overrides</h3>
+        <p id="overrides-info" class="overrides-info"></p>
+        <button id="clear-overrides-btn" class="btn-danger-full" type="button" disabled></button>
+      </section>
+    </div>
   </main>
 
   <script>
     (() => {
       const TOKEN_KEY = "einkaufszettel_auth_token";
+      const DEFAULT_TARGET = "__default__";
       let inMemoryToken = "";
       let markets = [];
       let isSorting = false;
       let activeMarketId = null;
+
+      let defaultDepartments = [];
+      let cacheSummary = { defaults_count: 0, market_override_counts: {} };
+      let selectedCategoryTarget = DEFAULT_TARGET;
+      let draftDepartments = [];
+      let isCategoryDirty = false;
+      let isCategoryBusy = false;
+
+      const mainView = document.getElementById("main-view");
+      const categoryView = document.getElementById("category-view");
+      const openCategoriesBtn = document.getElementById("open-categories-btn");
+      const closeCategoriesBtn = document.getElementById("close-categories-btn");
+      const categoryTargetSelect = document.getElementById("category-target-select");
+      const categoryListEl = document.getElementById("category-list");
+      const addCategoryForm = document.getElementById("add-category-form");
+      const newCategoryInput = document.getElementById("new-category-input");
+      const addCategoryBtn = document.getElementById("add-category-btn");
+      const saveCategoriesBtn = document.getElementById("save-categories-btn");
+      const discardCategoriesBtn = document.getElementById("discard-categories-btn");
+      const overridesHeadingEl = document.getElementById("overrides-heading");
+      const overridesInfoEl = document.getElementById("overrides-info");
+      const clearOverridesBtn = document.getElementById("clear-overrides-btn");
 
       const cardSelect = document.getElementById("card-select");
       const refreshCardsBtn = document.getElementById("refresh-cards-btn");
@@ -519,6 +683,7 @@
         newMarketInput.disabled = busy;
         addMarketSubmitBtn.disabled = busy;
         addMarketCancelBtn.disabled = busy;
+        openCategoriesBtn.disabled = busy;
       }
 
       function renderMarkets() {
@@ -753,11 +918,358 @@
         }
       }
 
+      function getTargetDepartments(target) {
+        if (target === DEFAULT_TARGET) {
+          return [...defaultDepartments];
+        }
+        const market = markets.find((m) => m.id === target);
+        return market ? [...market.departments] : [];
+      }
+
+      function getTargetLabel(target) {
+        if (target === DEFAULT_TARGET) {
+          return "Standard (neue Märkte)";
+        }
+        const market = markets.find((m) => m.id === target);
+        return market ? market.name : target;
+      }
+
+      function formatEntryCount(count) {
+        return count === 1 ? "1 Eintrag" : `${count} Einträge`;
+      }
+
+      function populateCategoryTargetSelect() {
+        categoryTargetSelect.textContent = "";
+        const defaultOpt = document.createElement("option");
+        defaultOpt.value = DEFAULT_TARGET;
+        defaultOpt.textContent = "Standard (neue Märkte)";
+        categoryTargetSelect.appendChild(defaultOpt);
+
+        for (const market of markets) {
+          const opt = document.createElement("option");
+          opt.value = market.id;
+          opt.textContent = market.name;
+          categoryTargetSelect.appendChild(opt);
+        }
+
+        if (
+          selectedCategoryTarget !== DEFAULT_TARGET &&
+          !markets.some((m) => m.id === selectedCategoryTarget)
+        ) {
+          selectedCategoryTarget = DEFAULT_TARGET;
+        }
+        categoryTargetSelect.value = selectedCategoryTarget;
+      }
+
+      function syncCategoryActionButtons() {
+        closeCategoriesBtn.disabled = isCategoryBusy;
+        categoryTargetSelect.disabled = isCategoryBusy;
+        newCategoryInput.disabled = isCategoryBusy;
+        addCategoryBtn.disabled = isCategoryBusy;
+        saveCategoriesBtn.disabled = isCategoryBusy || !isCategoryDirty;
+        discardCategoriesBtn.disabled = isCategoryBusy || !isCategoryDirty;
+      }
+
+      function renderOverridesSection() {
+        if (selectedCategoryTarget === DEFAULT_TARGET) {
+          const count = Number(cacheSummary.defaults_count) || 0;
+          overridesHeadingEl.textContent = "Standard-Produktzuordnungen";
+          overridesInfoEl.textContent = `Aktuell gespeichert: ${formatEntryCount(count)} (gelten für alle Märkte ohne eigenen Override).`;
+          clearOverridesBtn.textContent = "Alle Standard-Produktzuordnungen entfernen";
+          clearOverridesBtn.disabled = isCategoryBusy || count === 0;
+        } else {
+          const label = getTargetLabel(selectedCategoryTarget);
+          const counts = cacheSummary.market_override_counts || {};
+          const count = Number(counts[selectedCategoryTarget]) || 0;
+          overridesHeadingEl.textContent = "Produkt-Overrides";
+          overridesInfoEl.textContent = `Aktuell gespeichert: ${formatEntryCount(count)} für ${label}.`;
+          clearOverridesBtn.textContent = `Alle Produkt-Overrides für ${label} entfernen`;
+          clearOverridesBtn.disabled = isCategoryBusy || count === 0;
+        }
+      }
+
+      function renderCategoryList() {
+        categoryListEl.textContent = "";
+        const count = draftDepartments.length;
+
+        draftDepartments.forEach((dept, idx) => {
+          const row = document.createElement("div");
+          row.className = "category-row";
+
+          const input = document.createElement("input");
+          input.type = "text";
+          input.value = dept;
+          input.maxLength = 80;
+          input.disabled = isCategoryBusy;
+          input.setAttribute("aria-label", `Kategorie ${idx + 1}`);
+          input.addEventListener("input", (event) => {
+            draftDepartments[idx] = event.target.value;
+            isCategoryDirty = true;
+            syncCategoryActionButtons();
+          });
+
+          const upBtn = document.createElement("button");
+          upBtn.type = "button";
+          upBtn.className = "btn-icon btn-sm";
+          upBtn.textContent = "↑";
+          upBtn.title = "Nach oben";
+          upBtn.setAttribute("aria-label", "Nach oben");
+          upBtn.disabled = isCategoryBusy || idx === 0;
+          upBtn.addEventListener("click", () => {
+            if (idx === 0) return;
+            const tmp = draftDepartments[idx - 1];
+            draftDepartments[idx - 1] = draftDepartments[idx];
+            draftDepartments[idx] = tmp;
+            isCategoryDirty = true;
+            renderCategoryList();
+          });
+
+          const downBtn = document.createElement("button");
+          downBtn.type = "button";
+          downBtn.className = "btn-icon btn-sm";
+          downBtn.textContent = "↓";
+          downBtn.title = "Nach unten";
+          downBtn.setAttribute("aria-label", "Nach unten");
+          downBtn.disabled = isCategoryBusy || idx === count - 1;
+          downBtn.addEventListener("click", () => {
+            if (idx >= count - 1) return;
+            const tmp = draftDepartments[idx + 1];
+            draftDepartments[idx + 1] = draftDepartments[idx];
+            draftDepartments[idx] = tmp;
+            isCategoryDirty = true;
+            renderCategoryList();
+          });
+
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "btn-delete btn-sm";
+          delBtn.textContent = "×";
+          delBtn.title = "Kategorie entfernen";
+          delBtn.setAttribute("aria-label", "Kategorie entfernen");
+          delBtn.disabled = isCategoryBusy || count <= 1;
+          delBtn.addEventListener("click", () => {
+            if (draftDepartments.length <= 1) return;
+            draftDepartments.splice(idx, 1);
+            isCategoryDirty = true;
+            renderCategoryList();
+          });
+
+          row.appendChild(input);
+          row.appendChild(upBtn);
+          row.appendChild(downBtn);
+          row.appendChild(delBtn);
+          categoryListEl.appendChild(row);
+        });
+
+        syncCategoryActionButtons();
+      }
+
+      function loadDraftForSelectedTarget() {
+        draftDepartments = getTargetDepartments(selectedCategoryTarget);
+        isCategoryDirty = false;
+        newCategoryInput.value = "";
+        renderCategoryList();
+        renderOverridesSection();
+      }
+
+      async function loadCategoryData() {
+        const [defResp, summaryResp] = await Promise.all([
+          apiFetch("/api/default-departments"),
+          apiFetch("/api/cache/summary"),
+        ]);
+        if (!defResp.ok) {
+          throw new Error(await extractErrorMessage(defResp));
+        }
+        if (!summaryResp.ok) {
+          throw new Error(await extractErrorMessage(summaryResp));
+        }
+        const defData = await defResp.json();
+        const summaryData = await summaryResp.json();
+        defaultDepartments = Array.isArray(defData.departments) ? defData.departments : [];
+        cacheSummary = {
+          defaults_count: Number(summaryData.defaults_count) || 0,
+          market_override_counts: summaryData.market_override_counts || {},
+        };
+      }
+
+      async function openCategoryView() {
+        if (isSorting) return;
+        clearFeedback();
+        isCategoryBusy = true;
+        mainView.classList.add("hidden");
+        categoryView.classList.remove("hidden");
+        populateCategoryTargetSelect();
+        syncCategoryActionButtons();
+
+        try {
+          await loadCategoryData();
+          populateCategoryTargetSelect();
+          loadDraftForSelectedTarget();
+        } catch (err) {
+          showFeedback("error", "Kategorieverwaltung konnte nicht geladen werden", [
+            err.message || String(err),
+          ]);
+        } finally {
+          isCategoryBusy = false;
+          renderCategoryList();
+          renderOverridesSection();
+        }
+      }
+
+      function closeCategoryView() {
+        if (isCategoryBusy) return;
+        if (isCategoryDirty && !window.confirm("Ungespeicherte Änderungen verwerfen?")) {
+          return;
+        }
+        isCategoryDirty = false;
+        clearFeedback();
+        categoryView.classList.add("hidden");
+        mainView.classList.remove("hidden");
+      }
+
+      function handleCategoryTargetChange() {
+        const nextTarget = categoryTargetSelect.value;
+        if (isCategoryDirty && !window.confirm("Ungespeicherte Änderungen verwerfen?")) {
+          categoryTargetSelect.value = selectedCategoryTarget;
+          return;
+        }
+        selectedCategoryTarget = nextTarget;
+        clearFeedback();
+        loadDraftForSelectedTarget();
+      }
+
+      function handleAddCategory(event) {
+        event.preventDefault();
+        if (isCategoryBusy) return;
+        const name = newCategoryInput.value.trim();
+        if (!name) {
+          newCategoryInput.focus();
+          return;
+        }
+        draftDepartments.push(name);
+        newCategoryInput.value = "";
+        isCategoryDirty = true;
+        renderCategoryList();
+      }
+
+      async function handleSaveCategories() {
+        if (isCategoryBusy || !isCategoryDirty) return;
+        isCategoryBusy = true;
+        clearFeedback();
+        renderCategoryList();
+        renderOverridesSection();
+
+        try {
+          if (selectedCategoryTarget === DEFAULT_TARGET) {
+            const response = await apiFetch("/api/default-departments", {
+              method: "PUT",
+              body: JSON.stringify({ departments: draftDepartments }),
+            });
+            if (!response.ok) {
+              throw new Error(await extractErrorMessage(response));
+            }
+            const data = await response.json();
+            defaultDepartments = Array.isArray(data.departments) ? data.departments : [];
+            draftDepartments = [...defaultDepartments];
+            isCategoryDirty = false;
+            showFeedback("ok", "Standard-Kategorien gespeichert", [
+              "Gilt ab sofort für neu angelegte Märkte.",
+            ]);
+          } else {
+            const response = await apiFetch(
+              `/api/markets/${encodeURIComponent(selectedCategoryTarget)}/departments`,
+              {
+                method: "PUT",
+                body: JSON.stringify({ departments: draftDepartments }),
+              },
+            );
+            if (!response.ok) {
+              throw new Error(await extractErrorMessage(response));
+            }
+            const data = await response.json();
+            const updatedMarket = data.market;
+            const removedOverrides = Number(data.removed_overrides) || 0;
+            const marketIdx = markets.findIndex((m) => m.id === updatedMarket.id);
+            if (marketIdx !== -1) {
+              markets[marketIdx] = updatedMarket;
+            }
+            draftDepartments = [...updatedMarket.departments];
+            isCategoryDirty = false;
+            await loadCategoryData();
+            const lines = ["Änderungen werden beim nächsten Sortieren nach Trello übernommen."];
+            if (removedOverrides > 0) {
+              lines.push(`${formatEntryCount(removedOverrides)} bei Produkt-Overrides bereinigt.`);
+            }
+            showFeedback("ok", `Kategorien für ${updatedMarket.name} gespeichert`, lines);
+          }
+        } catch (err) {
+          showFeedback("error", "Kategorien konnten nicht gespeichert werden", [
+            err.message || String(err),
+          ]);
+        } finally {
+          isCategoryBusy = false;
+          renderCategoryList();
+          renderOverridesSection();
+        }
+      }
+
+      function handleDiscardCategories() {
+        if (isCategoryBusy || !isCategoryDirty) return;
+        clearFeedback();
+        loadDraftForSelectedTarget();
+      }
+
+      async function handleClearOverrides() {
+        if (isCategoryBusy) return;
+        const isDefault = selectedCategoryTarget === DEFAULT_TARGET;
+        const label = getTargetLabel(selectedCategoryTarget);
+        const promptText = isDefault
+          ? "Wirklich alle gemeinsamen Standard-Produktzuordnungen entfernen?"
+          : `Wirklich alle Produkt-Overrides für „${label}“ entfernen?`;
+        if (!window.confirm(promptText)) return;
+
+        isCategoryBusy = true;
+        clearFeedback();
+        renderCategoryList();
+        renderOverridesSection();
+
+        try {
+          const url = isDefault
+            ? "/api/cache/defaults"
+            : `/api/markets/${encodeURIComponent(selectedCategoryTarget)}/overrides`;
+          const response = await apiFetch(url, { method: "DELETE" });
+          if (!response.ok) {
+            throw new Error(await extractErrorMessage(response));
+          }
+          const data = await response.json();
+          const removed = Number(data.removed_count) || 0;
+          await loadCategoryData();
+          const title = isDefault
+            ? "Standard-Produktzuordnungen entfernt"
+            : `Produkt-Overrides für ${label} entfernt`;
+          showFeedback("ok", title, [`${formatEntryCount(removed)} gelöscht.`]);
+        } catch (err) {
+          showFeedback("error", "Zurücksetzen fehlgeschlagen", [err.message || String(err)]);
+        } finally {
+          isCategoryBusy = false;
+          renderCategoryList();
+          renderOverridesSection();
+        }
+      }
+
       cardSelect.addEventListener("change", () => persistSelectedCard(cardSelect.value));
       refreshCardsBtn.addEventListener("click", () => loadCards());
       showAddFormBtn.addEventListener("click", () => toggleAddForm(true));
       addMarketCancelBtn.addEventListener("click", () => toggleAddForm(false));
       addMarketForm.addEventListener("submit", handleAddMarket);
+
+      openCategoriesBtn.addEventListener("click", () => openCategoryView());
+      closeCategoriesBtn.addEventListener("click", () => closeCategoryView());
+      categoryTargetSelect.addEventListener("change", handleCategoryTargetChange);
+      addCategoryForm.addEventListener("submit", handleAddCategory);
+      saveCategoriesBtn.addEventListener("click", () => handleSaveCategories());
+      discardCategoriesBtn.addEventListener("click", handleDiscardCategories);
+      clearOverridesBtn.addEventListener("click", () => handleClearOverrides());
 
       window.addEventListener("hashchange", captureTokenFromUrl);
       captureTokenFromUrl();

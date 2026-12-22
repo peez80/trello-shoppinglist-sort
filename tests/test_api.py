@@ -410,3 +410,17 @@ def test_optional_auth_token_protects_category_management_routes(tmp_path):
     assert client.get("/api/cache/summary", headers=headers).status_code == 200
     assert client.delete("/api/markets/hit/overrides", headers=headers).status_code == 200
     assert client.delete("/api/cache/defaults", headers=headers).status_code == 200
+
+
+def test_frontend_includes_category_management_view(tmp_path):
+    app = create_app(_make_settings(tmp_path), trello_client=StubTrello(), agy_client=StubAgy())
+    client = TestClient(app)
+    html = client.get("/").text
+
+    assert "Kategorien verwalten" in html
+    assert "category-target-select" in html
+    assert "category-view" in html
+    assert "/api/default-departments" in html
+    assert "/api/cache/summary" in html
+    assert "/api/cache/defaults" in html
+    assert "/overrides" in html
