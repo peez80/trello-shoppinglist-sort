@@ -273,7 +273,6 @@ class SortService:
                         learned_departments = list(candidate)
                         learning_applied = True
 
-        force_reclassify = reconcile.categories_changed
         normalized_by_cl_item: dict[tuple[str, str], str] = {}
         unknowns: list[str] = []
         seen_unknowns: set[str] = set()
@@ -282,15 +281,14 @@ class SortService:
                 norm = normalize_item_name(item.name)
                 normalized_by_cl_item[(cl.id, item.id)] = norm
                 if (
-                    force_reclassify
-                    or self._store.lookup_item_department(cache, effective_market, norm)
+                    self._store.lookup_item_department(cache, effective_market, norm)
                     is None
-                ) and norm not in seen_unknowns:
+                    and norm not in seen_unknowns
+                ):
                     seen_unknowns.add(norm)
                     unknowns.append(norm)
 
         newly_classified = 0
-        reclassified_departments: dict[str, str] = {}
         fallback_departments: dict[str, str] = {}
         if unknowns:
             classified = await self._agy.classify_items(
@@ -302,7 +300,6 @@ class SortService:
                     self._store.record_item_department(
                         cache, effective_market, norm, dept
                     )
-                    reclassified_departments[norm] = dept
                     newly_classified += 1
                     cache_dirty = True
                 else:
@@ -324,18 +321,11 @@ class SortService:
             item_departments: dict[str, str] = {}
             for item in orig_shopping:
                 norm = normalized_by_cl_item[(cl.id, item.id)]
-                if force_reclassify:
-                    dept = (
-                        reclassified_departments.get(norm)
-                        or fallback_departments.get(norm)
-                        or "Sonstiges"
-                    )
-                else:
-                    dept = (
-                        self._store.lookup_item_department(cache, effective_market, norm)
-                        or fallback_departments.get(norm)
-                        or "Sonstiges"
-                    )
+                dept = (
+                    self._store.lookup_item_department(cache, effective_market, norm)
+                    or fallback_departments.get(norm)
+                    or "Sonstiges"
+                )
                 item_departments[item.id] = dept
 
             sorted_shopping = compute_sorted_items(

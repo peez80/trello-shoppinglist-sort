@@ -621,7 +621,7 @@ async def test_split_category_in_trello_creates_new_departments_and_reclassifies
     res2 = await SortService(store, trello, agy2, enable_ai_learning=True).sort_card("hit", "card1")
     assert res2.learning_applied is True
     assert len(agy2.classify_calls) == 1
-    assert set(agy2.classify_calls[0][0]) == {"ananas", "paprika", "cola"}
+    assert set(agy2.classify_calls[0][0]) == {"ananas", "paprika"}
     assert store.get_market("hit").departments == ["Gemüse", "Getränke", "Obst", "Sonstiges"]
     ordered = [i.name for i in sorted(trello.checklists[0].items, key=lambda i: i.pos)]
     assert ordered == [
@@ -878,3 +878,93 @@ async def test_end_to_end_review_focus_edge_cases(tmp_path):
     )
     await svc.sort_card("rewe", "card1")
     assert store.load_item_cache().defaults["milch"] == "Getränke"
+
+
+@pytest.mark.asyncio
+async def test_ui_department_edit_takes_precedence_over_stale_trello_headers_and_only_reclassifies_removed_category(
+    tmp_path,
+):
+    store = YamlStore(tmp_path)
+    store.create_market("HIT", departments=["Obst & Gemüse", "Getränke", "Sonstiges"])
+    trello = FakeTrello(
+        [
+            Checklist(
+                id="cl1",
+                name="Einkauf",
+                items=[
+                    CheckItem(id="i1", name="Ananas", state="incomplete", pos=100),
+                    CheckItem(id="i2", name="Cola", state="incomplete", pos=200),
+                ],
+            )
+        ]
+    )
+    agy1 = FakeAgy(classify_map={"ananas": "Obst & Gemüse", "cola": "Getränke"})
+    await SortService(store, trello, agy1, enable_ai_learning=True).sort_card("hit", "card1")
+
+    # Edit HIT categories in UI: reorder Getränke first and rename Obst & Gemüse -> Obst
+    store.replace_market_departments("hit", ["Getränke", "Obst", "Sonstiges"])
+
+    # Next sort while Trello still has stale "--- Obst & Gemüse ------------" above "--- Getränke ------------"
+    agy2 = FakeAgy(classify_map={"ananas": "Obst", "cola": "Getränke"})
+    res2 = await SortService(store, trello, agy2, enable_ai_learning=True).sort_card("hit", "card1")
+    assert res2.learning_applied is False
+    assert store.get_market("hit").departments == ["Getränke", "Obst", "Sonstiges"]
+    assert len(agy2.classify_calls) == 1
+    assert agy2.classify_calls[0][0] == ["ananas"]  # cola stays cached in Getränke
+    ordered = [i.name for i in sorted(trello.checklists[0].items, key=lambda i: i.pos)]
+    assert ordered == [
+        "--- Getränke ------------",
+        "Cola",
+        "--- Obst ------------",
+        "Ananas",
+    ]
+
+    # Subsequent Trello header drag works normally again
+    for idx, item in enumerate(trello.checklists[0].items):
+        if item.name == "--- Obst ------------":
+            trello.checklists[0].items[idx] = item.model_copy(update={"pos": 1.0})
+    res3 = await SortService(store, trello, agy2, enable_ai_learning=True).sort_card("hit", "card1")
+    assert res3.learning_applied is True
+    assert store.get_market("hit").departments == ["Obst", "Getränke", "Sonstiges"]
+
+
+@pytest.mark.asyncio
+async def test_mid_sort_trello_error_after_ui_edit_preserves_guard_on_retry(tmp_path):
+    store = YamlStore(tmp_path)
+    store.create_market("HIT", departments=["Obst & Gemüse", "Getränke", "Sonstiges"])
+    trello = FakeTrello(
+        [
+            Checklist(
+                id="cl1",
+                name="Einkauf",
+                items=[
+                    CheckItem(id="i1", name="Ananas", state="incomplete", pos=100),
+                    CheckItem(id="i2", name="Cola", state="incomplete", pos=200),
+                ],
+            )
+        ]
+    )
+    agy1 = FakeAgy(classify_map={"ananas": "Obst & Gemüse", "cola": "Getränke"})
+    await SortService(store, trello, agy1, enable_ai_learning=True).sort_card("hit", "card1")
+
+    # Remove Obst & Gemüse in UI
+    store.replace_market_departments("hit", ["Getränke", "Sonstiges"])
+
+    # Fail during delete of stale "--- Obst & Gemüse ------------"
+    trello.fail_on_delete_call = 1
+    agy2 = FakeAgy(classify_map={"ananas": "Sonstiges", "cola": "Getränke"})
+    with pytest.raises(TrelloError):
+        await SortService(store, trello, agy2, enable_ai_learning=True).sort_card("hit", "card1")
+
+    # Retry -> stale "--- Obst & Gemüse ------------" MUST NOT be re-adopted into HIT
+    trello.fail_on_delete_call = None
+    res_retry = await SortService(store, trello, agy2, enable_ai_learning=True).sort_card("hit", "card1")
+    assert res_retry.learning_applied is False
+    assert store.get_market("hit").departments == ["Getränke", "Sonstiges"]
+    ordered = [i.name for i in sorted(trello.checklists[0].items, key=lambda i: i.pos)]
+    assert ordered == [
+        "--- Getränke ------------",
+        "Cola",
+        "--- Sonstiges ------------",
+        "Ananas",
+    ]
