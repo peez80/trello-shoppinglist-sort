@@ -23,6 +23,35 @@ _UMLAUT_MAP = str.maketrans(
     }
 )
 
+UI_UPDATED_SNAPSHOT_MARKET_ID = "__ui_updated__"
+_MAX_DEPARTMENT_NAME_LENGTH = 80
+
+
+def validate_departments(departments: list[str]) -> list[str]:
+    """Validate and normalize a list of department names."""
+    if not departments:
+        raise ValueError("Mindestens eine Kategorie ist erforderlich.")
+
+    cleaned_list: list[str] = []
+    seen_lower: set[str] = set()
+    for raw in departments:
+        cleaned = raw.strip()
+        if not cleaned:
+            raise ValueError("Kategoriename darf nicht leer sein.")
+        if len(cleaned) > _MAX_DEPARTMENT_NAME_LENGTH:
+            raise ValueError(
+                f"Kategoriename darf maximal {_MAX_DEPARTMENT_NAME_LENGTH} Zeichen lang sein."
+            )
+        if cleaned.startswith("---"):
+            raise ValueError("Kategoriename darf nicht mit '---' beginnen.")
+        key = cleaned.casefold()
+        if key in seen_lower:
+            raise ValueError(f"Doppelte Kategorie: {cleaned}")
+        seen_lower.add(key)
+        cleaned_list.append(cleaned)
+
+    return cleaned_list
+
 
 def slugify_market_id(name: str) -> str:
     """Convert a human-readable market name into a URL/YAML-safe slug."""
@@ -66,11 +95,37 @@ class YamlStore:
         self.snapshots_path = self.data_dir / "snapshots.yaml"
         self.state_path = self.data_dir / "state.yaml"
 
-    def _save_markets(self, markets: list[Market]) -> None:
-        _write_yaml_atomic(
-            self.markets_path,
-            {"markets": [market.model_dump() for market in markets]},
-        )
+    def _save_markets(
+        self,
+        markets: list[Market],
+        default_departments: list[str] | None = None,
+    ) -> None:
+        if default_departments is None:
+            existing_data = _read_yaml(self.markets_path)
+            raw_defaults = existing_data.get("default_departments")
+            if isinstance(raw_defaults, list) and raw_defaults:
+                default_departments = [str(entry) for entry in raw_defaults]
+
+        payload: dict[str, Any] = {}
+        if default_departments is not None:
+            payload["default_departments"] = list(default_departments)
+        payload["markets"] = [market.model_dump() for market in markets]
+        _write_yaml_atomic(self.markets_path, payload)
+
+    def get_default_departments(self) -> list[str]:
+        data = _read_yaml(self.markets_path)
+        raw_defaults = data.get("default_departments")
+        if isinstance(raw_defaults, list) and raw_defaults:
+            cleaned = [str(entry).strip() for entry in raw_defaults if str(entry).strip()]
+            if cleaned:
+                return cleaned
+        return list(DEFAULT_DEPARTMENTS)
+
+    def update_default_departments(self, departments: list[str]) -> list[str]:
+        validated = validate_departments(departments)
+        markets = self.list_markets()
+        self._save_markets(markets, default_departments=validated)
+        return validated
 
     def list_markets(self) -> list[Market]:
         data = _read_yaml(self.markets_path)
@@ -104,7 +159,7 @@ class YamlStore:
             departments=(
                 list(departments)
                 if departments is not None
-                else list(DEFAULT_DEPARTMENTS)
+                else self.get_default_departments()
             ),
         )
         markets.append(market)
@@ -138,6 +193,71 @@ class YamlStore:
 
         self._save_markets(markets)
         return updated_market
+
+    def replace_market_departments(
+        self, market_id: str, departments: list[str]
+    ) -> tuple[Market, int]:
+        validated = validate_departments(departments)
+        updated_market = self.update_market_departments(market_id, validated)
+
+        valid_set = set(validated)
+        cache = self.load_item_cache()
+        removed_overrides = 0
+        overrides = cache.market_overrides.get(market_id)
+        if overrides:
+            orphaned_keys = [
+                key for key, dept in overrides.items() if dept not in valid_set
+            ]
+            for key in orphaned_keys:
+                del overrides[key]
+                removed_overrides += 1
+            if not overrides:
+                del cache.market_overrides[market_id]
+            if removed_overrides > 0:
+                self.save_item_cache(cache)
+
+        snapshots_data = _read_yaml(self.snapshots_path)
+        if snapshots_data:
+            snapshots_dirty = False
+            sentinel = ChecklistSnapshot(
+                market_id=UI_UPDATED_SNAPSHOT_MARKET_ID,
+                items=[],
+                headers=[],
+            ).model_dump()
+            for key, raw in list(snapshots_data.items()):
+                if isinstance(raw, dict) and raw.get("market_id") == market_id:
+                    snapshots_data[key] = sentinel
+                    snapshots_dirty = True
+            if snapshots_dirty:
+                _write_yaml_atomic(self.snapshots_path, snapshots_data)
+
+        return updated_market, removed_overrides
+
+    def get_cache_summary(self) -> tuple[int, dict[str, int]]:
+        cache = self.load_item_cache()
+        market_counts = {
+            market_id: len(items)
+            for market_id, items in cache.market_overrides.items()
+            if items
+        }
+        return len(cache.defaults), market_counts
+
+    def clear_market_overrides(self, market_id: str) -> int:
+        self.get_market(market_id)
+        cache = self.load_item_cache()
+        removed = len(cache.market_overrides.get(market_id, {}))
+        if market_id in cache.market_overrides:
+            del cache.market_overrides[market_id]
+            self.save_item_cache(cache)
+        return removed
+
+    def clear_default_item_cache(self) -> int:
+        cache = self.load_item_cache()
+        removed = len(cache.defaults)
+        if cache.defaults:
+            cache.defaults = {}
+            self.save_item_cache(cache)
+        return removed
 
     def load_item_cache(self) -> ItemCache:
         data = _read_yaml(self.item_cache_path)
